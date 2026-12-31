@@ -1,0 +1,179 @@
+/// The commit list, and the open commit: its message, files and their diffs.
+namespace sightline
+
+pub const FILES_W: f32 = 250.0
+
+/// A second line for a long subject and one for its branch labels make a row taller.
+pub fn commit_h(c: Commit, panel_w: f32) -> f32 {
+    COMMIT_ROW + (if long_subject(c, panel_w) { 17.0 } else { 0.0 }) + (if c.refs.is_empty() { 0.0 } else { 18.0 })
+}
+
+/// An estimate: rows are measured before there is a window to measure text in.
+priv fn long_subject(c: Commit, panel_w: f32) -> bool { c.subject.len().to_f32() * 6.6 > panel_w - 30.0 }
+
+pub fn App.commit_heights(a: App) -> Vec<f32> { [commit_h(c, a.set.panel_w) for c in a.commits] }
+
+pub fn history(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let view = if a.history_of.is_empty() { h } else { h - TOP_H }
+    if !a.history_of.is_empty() {
+        v.row("of", ui.Box { h: fixed(TOP_H), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgba(l, ACCENT, 0.08)) }) }) { mut v =>
+            symbol(l, mut v, "i", "line.3.horizontal.decrease.circle.fill", 18.0, 14.0, ACCENT)
+            v.col("t", ui.Box { w: .Fill }) { mut v =>
+                line(l, mut v, "a", "History of", 10.0, MUTED)
+                let mono = ui.Font.sized(11.0, ui.FACE_MONO)
+                v.row("path", ui.Box { w: .Fill, h: fixed(15.0) }) { mut v => let _ = v.paint_text(cut(mut v, a.history_of, mono, a.set.panel_w - 24.0 - 56.0), ui.PaintText { at: ui.Rect.new(0.0, 0.0, 2000.0, 15.0), color: rgb(l, TEXT), font: mono }) }
+            }
+            icon_button(a, mut v, "x", "xmark.circle.fill", "Show the whole repo's history", MUTED, .FileHistory(false))
+        }
+    }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("log", ui.Box { w: .Fill, h: fixed(view), style: clip }) { mut v =>
+        if a.commits.is_empty() {
+            if a.log_loading { waiting(l, mut v, "", a.set.panel_w) }
+            else if a.history_of.is_empty() { nothing(l, mut v, "clock.arrow.circlepath", "No commits yet", "", a.set.panel_w) }
+            else { nothing(l, mut v, "clock.arrow.circlepath", "No commits", "Nothing committed touches ${a.history_of} yet.", a.set.panel_w) }
+        }
+        let at = visible(a.commit_heights(), a.history_scroll, view)
+        v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, at) { mut v =>
+            for i in at.first..at.end { commit_row(a, a.commits[i], l, mut v, i) }
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dy, .. } => .Send(.ScrollHistory { dy, view: ev.rect.h })
+        _ => .Pass
+    } }
+}
+
+/// "HEAD -> main, origin/main, tag: v1" as short labels: HEAD green, tags yellow, the rest blue.
+pub fn ref_labels(refs: str) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    for r in refs.split(", ") {
+        if r.is_empty() || out.len() == 4 { continue }
+        let color = if r.starts_with("tag:") { MODIFIED } else if r.starts_with("HEAD") { ADDED } else { ACCENT }
+        out.push((if r.starts_with("HEAD -> ") { "HEAD → ${r[8..r.len()]}" } else { r.clone() }, color))
+    }
+    out
+}
+
+pub fn commit_row(a: App, c: Commit, l: bool, mut v: ui.View<Msg>, i: u64) {
+    let long = long_subject(c, a.set.panel_w)
+    item_row(l, mut v, i, commit_h(c, a.set.panel_w), 6.0, a.commit == .Some(i), a.focus == .List, .SelectCommit(i)) { mut v =>
+        v.col("lines", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            if long { v.text_box("s", c.subject, .Fill, fixed(33.0), v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(rgb(l, TEXT)), clip_children: true })) }
+            else { line(l, mut v, "s", c.subject, 12.5, TEXT) }
+            v.row("by", ui.Box { w: .Fill, h: fixed(15.0), gap: 5.0, align: .Center }) { mut v =>
+                line(l, mut v, "a", "${c.author}  ·  ${ago(a.now - c.time)}", 10.5, MUTED)
+                if a.unpushed.contains(c.sha) { v.text("up", "↑ unpushed", text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, ACCENT)) }
+                v.text("sha", c.short, text_style(l, mut v, 10.5, ui.FACE_MONO, MUTED))
+            }
+            if !c.refs.is_empty() {
+                v.row("refs", ui.Box { w: .Fill, h: fixed(16.0), gap: 4.0, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    let labels = ref_labels(c.refs)
+                    for k in 0..labels.len() { badge(l, mut v, "r$k", labels[k].0, labels[k].1) }
+                }
+            }
+        }
+    }
+    v.on_right_click(.Menu(.Commit(i)))
+    hover_on(a, mut v, .Commit(i), "${day_of(c.time)}  ${clock_of(c.time)} UTC")
+}
+
+pub fn clock_of(unix: i64) -> str {
+    let m = unix % 86400 / 60
+    let (h, k) = (m / 60, m % 60)
+    "${if h < 10 { "0" } else { "" }}$h:${if k < 10 { "0" } else { "" }}$k"
+}
+
+/// The message under the subject, "" when there is none.
+pub fn App.message_rest(a: App) -> str {
+    match std.bytes.find_byte_opt(a.commit_body, '\n') { .Some(at) => a.commit_body[at + 1..a.commit_body.len()].trim().clone(), .None => "" }
+}
+
+/// Lines the message takes at most: longer ones scroll.
+priv fn App.rest_lines(a: App) -> f32 {
+    let t = a.message_rest()
+    if t.is_empty() { return 0.0 }
+    let per = std.f32.max((a.detail_w() - 24.0) / 6.6, 20.0)
+    let n: f32 = 0.0
+    for x in t.split("\n") { n += 1.0 + std.f32.trunc(x.len().to_f32() / per) }
+    n
+}
+
+pub fn App.commit_head_h(a: App) -> f32 {
+    let n = a.rest_lines()
+    54.0 + (if n > 0.0 { std.f32.min(n * 16.0, 90.0) + 6.0 } else { 0.0 })
+}
+
+pub fn commit_head(a: App, c: Commit, l: bool, mut v: ui.View<Msg>, w: f32) {
+    let h = a.commit_head_h()
+    v.col("commit", ui.Box { w: fixed(w), h: fixed(h), gap: 6.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h - 1.0, w, 1.0), fill: rgb(l, BORDER) })
+        let title = ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+        v.row("s", ui.Box { w: .Fill, h: fixed(18.0) }) { mut v => let _ = v.paint_text(cut(mut v, c.subject, title, w - 24.0), ui.PaintText { at: ui.Rect.new(0.0, 0.0, 4000.0, 18.0), color: rgb(l, TEXT), font: title }) }
+        let n = a.rest_lines()
+        if n > 0.0 {
+            let view = std.f32.min(n * 16.0, 90.0)
+            v.col("body", ui.Box { w: .Fill, h: fixed(view), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                v.scroll("sc", ui.Box { w: .Fill, h: fixed(view) }) { mut v =>
+                    v.text_box("t", a.message_rest(), .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 12.0, line_height: 16.0 }, color: .Some(rgb(l, MUTED)) }))
+                }
+            }
+        }
+        v.row("by", ui.Box { w: .Fill, h: fixed(18.0), gap: 7.0, align: .Center }) { mut v =>
+            symbol(l, mut v, "i", "person.crop.circle", 16.0, 12.5, MUTED)
+            v.text("a", c.author, text_style(l, mut v, 11.0, ui.FACE_MEDIUM, TEXT))
+            v.text("d", ago(a.now - c.time), text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED))
+            if a.unpushed.contains(c.sha) { badge(l, mut v, "up", "↑ unpushed", ACCENT) }
+            if c.parents.len() > 1 { badge(l, mut v, "merge", "merge", MODIFIED) }
+            if c.parents.is_empty() { badge(l, mut v, "root", "root", MODIFIED) }
+            v.spacer("gap", .Fill, fixed(1.0))
+            let k = a.commit_files.len()
+            v.text("n", if k == 1 { "1 file" } else { "$k files" }, text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED))
+            label_button(a, mut v, "sha", "doc.on.doc", c.short, "Copy full commit hash", ACCENT, .CopyText(c.sha.clone()))
+        }
+    }
+}
+
+pub fn commit_list(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
+    v.col("cfiles", ui.Box { w: fixed(FILES_W), h: fixed(view), style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(FILES_W - 1.0, 0.0, 1.0, view), fill: rgb(l, BORDER) })
+        let at = visible([COMMIT_FILE_ROW for _ in a.commit_files], a.cfile_scroll, view)
+        v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, at) { mut v =>
+            for i in at.first..at.end {
+                let f = a.commit_files[i]
+                item_row(l, mut v, i, COMMIT_FILE_ROW, 6.0, a.commit_file == .Some(i), a.focus == .Files, .SelectCommitFile(i)) { mut v =>
+                    symbol(l, mut v, "type", file_icon(f.path), 16.0, 11.0, MUTED)
+                    let room = FILES_W - 12.0 - 16.0 - 16.0 - 12.0 - 10.0
+                    v.col("names", ui.Box { w: .Fill }) { mut v =>
+                        let _ = file_name(l, mut v, base_name(f.path), 12.5, TEXT, f.code == 'D', room)
+                        let from = if f.original.is_empty() { dir_name(f.path) } else { "← ${f.original}" }
+                        let shown = cut(mut v, from, ui.Font.sized(10.5, ui.FACE_REGULAR), room)
+                        if !shown.is_empty() { line(l, mut v, "dir", shown, 10.5, MUTED) }
+                    }
+                    code_letter(l, mut v, f.code)
+                }
+                hover_on(a, mut v, .File(i), f.path)
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dy, .. } => .Send(.ScrollCommitFiles { dy, view: ev.rect.h })
+        _ => .Pass
+    } }
+}
+
+/// Unix seconds → `YYYY-MM-DD` (UTC).
+pub fn day_of(unix: i64) -> str {
+    let z = unix / 86400 + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    "${y}-${if m < 10 { "0" } else { "" }}${m}-${if d < 10 { "0" } else { "" }}${d}"
+}
+

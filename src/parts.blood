@@ -1,0 +1,152 @@
+/// The small pieces every panel is made of: icons, buttons, tooltips, and text cut to fit.
+namespace sightline
+
+/// What the pointer is on, for things that only show there.
+@derive(Copy, Eq)
+pub enum Spot { None, Head(u64), Row(u64), Repo(u64), Tab(u64), Tree(u64), Hit(u64), Commit(u64), File(u64), Branch(u64), Line { side: u8, row: u64 } }
+
+/// The hint for the control under the pointer. It shows after a short wait, like macOS's own.
+pub struct Tip {
+    pub text: str = ""
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub shown: bool = false
+    /// Pressed or shown already: it stays away until the pointer reaches another control.
+    pub done: bool = false
+}
+
+/// The system symbol for a file's type (`FileIcon` in the Swift app).
+pub fn file_icon(name: str) -> str {
+    match language_of(name) {
+        "json" | "yml" | "yaml" | "toml" | "plist" | "xml" | "env" | "ini" => "curlybraces"
+        "md" | "mdx" | "txt" | "rst" => "doc.text"
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "icns" | "pdf" => "photo"
+        "sh" | "zsh" | "bash" => "terminal"
+        "sql" => "cylinder"
+        "css" | "scss" | "less" | "html" => "paintbrush"
+        "swift" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "rs" | "java" | "kt" | "rb" | "php" | "c" | "h" | "cpp" | "cc" | "hpp" | "m" | "mm" | "cs" | "vue" | "svelte" | "blood"
+            => "chevron.left.forwardslash.chevron.right"
+        _ => "doc"
+    }
+}
+
+pub fn symbol(l: bool, mut v: ui.View<Msg>, key: str, name: str, box_w: f32, size: f32, color: u32, alpha: f32 = 1.0) {
+    v.system_symbol(key, name, box_w, size, 1, .Color { color: rgba(l, color, alpha) })
+}
+
+/// Follows the pointer over the node just closed: its spot, for what shows on hover, and its tooltip.
+/// A button inside keeps its own tooltip: this one only fills an empty place.
+pub fn hover_on(a: App, mut v: ui.View<Msg>, spot: Spot, help: str = "") {
+    v.on_input { move ev => match ev.kind {
+        .Move => if a.hover == spot && (help.is_empty() || !a.tip.text.is_empty()) { .Pass } else { .Send(.Hover { spot, text: help.clone(), x: ev.rect.x + 12.0, y: ev.rect.y + ev.rect.h + 3.0 }) }
+        .Leave => if a.hover == spot { .Send(.Hover { spot: .None, text: "", x: 0.0, y: 0.0 }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+/// Gives the node just closed a tooltip.
+pub fn tip_on(a: App, mut v: ui.View<Msg>, text: str) {
+    v.on_input { move ev => match ev.kind {
+        .Move => if a.tip.text == text { .Pass } else { .Send(.Tip { text: text.clone(), x: ev.rect.x, y: ev.rect.y + ev.rect.h + 5.0 }) }
+        .Leave => if a.tip.text == text { .Send(.Tip { text: "", x: 0.0, y: 0.0 }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+/// A button that is only a system icon. `name` is its tooltip and what VoiceOver says.
+pub fn icon_button(a: App, mut v: ui.View<Msg>, key: str, name: str, help: str, color: u32, move msg: Msg, w: f32 = 24.0, size: f32 = 13.0) {
+    let l = a.light
+    let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgba(l, MUTED, 0.2)) })
+    v.row(key, ui.Box { w: fixed(w), h: fixed(std.f32.min(w, 22.0)), align: .Center, justify: .Center, style: st }) { mut v =>
+        symbol(l, mut v, "i", name, 18.0, size, color)
+        v.describe_image(help)
+    }
+    v.on_click(move msg)
+    tip_on(a, mut v, help)
+}
+
+/// An icon with a short label, for buttons in headers. An empty label leaves only the icon.
+pub fn label_button(a: App, mut v: ui.View<Msg>, key: str, name: str, label: str, help: str, color: u32, move msg: Msg) {
+    let l = a.light
+    let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgba(l, MUTED, 0.2)) })
+    v.row(key, ui.Box { w: .Hug, h: fixed(22.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
+        if !name.is_empty() { symbol(l, mut v, "i", name, 16.0, 12.5, color) }
+        if !label.is_empty() { v.text("t", label, text_style(l, mut v, 11.5, ui.FACE_MEDIUM, color)) }
+        v.describe_label(help)
+    }
+    v.on_click(move msg)
+    tip_on(a, mut v, help)
+}
+
+/// Joined buttons of which one is on, like a segmented control. Each is (symbol or text, tooltip).
+pub fn segments(a: App, mut v: ui.View<Msg>, key: str, parts: Vec<(str, str)>, on: u64, icons: bool, move msgs: Vec<Msg>) {
+    let l = a.light
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(rgba(l, MUTED, 0.14)), pad: ui.Insets.all(2.0) })
+    v.row(key, ui.Box { w: .Hug, h: fixed(24.0), gap: 1.0, align: .Center, style: st }) { mut v =>
+        let i: u64 = 0
+        for m in move msgs {
+            let mine = i == on
+            let pill = v.style(ui.Style { radius: 4.5, bg: .Some(if mine { rgba(l, if l { 0x0D1117 } else { MUTED }, if l { 1.0 } else { 0.35 }) } else { rgba(l, MUTED, 0.0) }), hover_bg: .Some(rgba(l, MUTED, if mine { 0.35 } else { 0.15 })) })
+            v.row_ix(i, ui.Box { w: .Hug, h: fixed(20.0), align: .Center, pad: ui.Insets.xy(if icons { 5.0 } else { 8.0 }, 0.0), style: pill }) { mut v =>
+                if icons { symbol(l, mut v, "i", parts[i].0, 16.0, 12.0, if mine { TEXT } else { MUTED }) }
+                else { v.text("t", parts[i].0, text_style(l, mut v, 11.5, ui.FACE_MEDIUM, if mine { TEXT } else { MUTED })) }
+                v.describe_label(parts[i].1)
+            }
+            v.on_click(move m)
+            tip_on(a, mut v, parts[i].1)
+            i += 1
+        }
+    }
+}
+
+pub fn draw_tip(a: App, mut v: ui.View<Msg>, w: f32, h: f32) {
+    if !a.tip.shown || a.tip.text.is_empty() { return }
+    let l = a.light
+    let font = ui.Font.sized(11.5, ui.FACE_REGULAR)
+    let tw = std.f32.min(v.measure_text(a.tip.text, font) + 16.0, w - 12.0)
+    let x = std.f32.max(std.f32.min(a.tip.x, w - tw - 6.0), 6.0)
+    let y = if a.tip.y + 26.0 > h { a.tip.y - 54.0 } else { a.tip.y }
+    v.col("tip", ui.Box { w: fixed(w), h: fixed(h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if l { 0xFFFFFF } else { 0x2A313C }, 1.0)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 5.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.25, clip_children: true })
+        v.row("b", ui.Box { w: fixed(tw), h: fixed(24.0), style: st }) { mut v =>
+            let _ = v.paint_text(a.tip.text, ui.PaintText { at: ui.Rect.new(8.0, 4.0, 4000.0, 16.0), color: rgb(l, TEXT), font })
+        }
+    }
+}
+
+/// Text that fits in `room`, cut at its start ("…/panel/row.ts") or, with `middle`, in its middle.
+pub fn cut(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32, middle: bool = false) -> str {
+    if text.is_empty() || v.measure_text(text, font) <= room { return text.clone() }
+    let marks: Vec<u64> = []
+    for i in 0..text.len() { if text.byte(i) & 0xC0 != 0x80 { marks.push(i) } }
+    // The most characters that still fit.
+    let lo: u64 = 0
+    let hi = marks.len()
+    while lo < hi {
+        let n = (lo + hi + 1) / 2
+        if v.measure_text(kept(text, marks, n, middle), font) <= room { lo = n } else { hi = n - 1 }
+    }
+    if lo == 0 { "" } else { kept(text, marks, lo, middle) }
+}
+
+/// `n` characters of `text` around an ellipsis.
+pub fn kept(text: str, marks: Vec<u64>, n: u64, middle: bool) -> str {
+    if n >= marks.len() { return text.clone() }
+    let head = if middle { n / 2 } else { 0 }
+    let tail = n - head
+    let from = if tail == 0 { text.len() } else { marks[marks.len() - tail] }
+    "${text[0..marks[head]]}…${text[from..text.len()]}"
+}
+
+/// A file's name, struck through when the file was deleted.
+pub fn file_name(l: bool, mut v: ui.View<Msg>, name: str, size: f32, color: u32, gone: bool, room: f32) -> f32 {
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    let shown = cut(mut v, name, font, room, true)
+    let w = v.measure_text(shown, font) + 1.0
+    let h = size * 1.4
+    v.row("name", ui.Box { w: fixed(w), h: fixed(h) }) { mut v =>
+        let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(0.0, 0.0, w + 20.0, h), color: rgb(l, color), font })
+        if gone { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h * 0.55, w, 1.0), fill: rgb(l, color) }) }
+    }
+    w
+}

@@ -1,0 +1,167 @@
+/// Editor behaviour, taken from the Swift app's `MultiCursorTests` and `FeatureTests`.
+namespace sightline
+
+priv fn ed(text: str, at: u64 = 0) -> Edit {
+    let e = Edit.open("/w/a.swift", text)
+    e.select(Sel.at(at))
+    e
+}
+priv fn txt(e: Edit) -> str { text_of(e.text) }
+priv fn carets(e: Edit) -> str { std.text.join([std.text.show(s.caret) for s in e.sels], " ") }
+
+test "typing groups into one undo step and redo brings it back" {
+    let e = ed("ab", 1)
+    e.insert("x", true); e.insert("y", true); e.insert(" ", true); e.insert("z", true)
+    assert txt(e) == "axy zb"
+    assert e.dirty
+    let _ = e.undo_step()
+    assert txt(e) == "axyb"
+    let _ = e.undo_step()
+    assert txt(e) == "ab" && !e.dirty
+    let _ = e.redo_step()
+    let _ = e.redo_step()
+    assert txt(e) == "axy zb" && !e.redo_step()
+}
+
+test "cmd-D selects the word, then whole-word occurrences, and types at all" {
+    let e = ed("foo bar foo foobar foo", 1)
+    e.add_next()
+    assert e.sels.len() == 1 && e.main().lo() == 0 && e.main().hi() == 3
+    e.add_next(); e.add_next()
+    assert carets(e) == "3 11 22" && e.main().lo() == 19
+    e.insert("x")
+    assert txt(e) == "x bar x foobar x" && carets(e) == "1 7 16"
+    let _ = e.undo_step()
+    assert txt(e) == "foo bar foo foobar foo" && e.sels.len() == 1
+}
+
+test "cmd-D from a selection matches inside words and wraps" {
+    let e = ed("foo foobar")
+    e.select(Sel { anchor: 0, caret: 3 })
+    e.add_next(); e.add_next()
+    assert e.sels.len() == 2 && e.sels[1].lo() == 4
+}
+
+test "every occurrence, whole words only" {
+    let e = ed("let a = item; item.id; items", 10)
+    e.select_all_occurrences()
+    e.insert("row")
+    assert txt(e) == "let a = row; row.id; items"
+}
+
+test "carets below keep the column; delete works at each" {
+    let e = ed("abc\nde\nfghij", 2)
+    e.add_vertical(true); e.add_vertical(true)
+    assert carets(e) == "2 6 9"
+    e.erase(.Char, false)
+    assert txt(e) == "ac\nd\nfhij"
+    e.add_vertical(false)
+    assert e.sels.len() == 3
+}
+
+test "new lines keep the indentation at every caret" {
+    let e = ed("  a\n    b")
+    e.set_sels([Sel.at(3), Sel.at(9)], Sel.at(9))
+    e.newline()
+    assert txt(e) == "  a\n  \n    b\n    " && carets(e) == "6 17"
+}
+
+test "overlapping selections merge" {
+    let e = ed("0123456789abc")
+    e.set_sels([Sel.at(10), Sel { anchor: 2, caret: 6 }, Sel.at(6), Sel { anchor: 4, caret: 8 }, Sel.at(10)], Sel.at(10))
+    assert e.sels.len() == 2 && e.sels[0].lo() == 2 && e.sels[0].hi() == 8 && e.primary == 1
+}
+
+test "copy and paste one line per caret" {
+    let e = ed("a1 b2 c3")
+    e.set_sels([Sel { anchor: 0, caret: 2 }, Sel { anchor: 3, caret: 5 }, Sel { anchor: 6, caret: 8 }], Sel { anchor: 6, caret: 8 })
+    assert e.copied() == "a1\nb2\nc3"
+    e.paste("x\ny\nz")
+    assert txt(e) == "x y z"
+}
+
+test "moving, copying and deleting lines" {
+    let e = ed("one\ntwo\nthree", 5)
+    e.move_lines(true)
+    assert txt(e) == "one\nthree\ntwo" && e.main().caret == 11
+    e.move_lines(false)
+    assert txt(e) == "one\ntwo\nthree" && e.main().caret == 5
+    e.move_lines(false)
+    assert txt(e) == "two\none\nthree" && e.main().caret == 1
+    e.copy_lines(true)
+    assert txt(e) == "two\ntwo\none\nthree" && e.main().caret == 5
+    e.delete_lines()
+    assert txt(e) == "two\none\nthree"
+    e.select(Sel.at(9))
+    e.delete_lines()
+    assert txt(e) == "two\none"
+}
+
+test "comments toggle at the smallest indentation" {
+    let e = ed("  a\n\n    b\n")
+    e.select(Sel { anchor: 0, caret: 11 })
+    e.toggle_comment()
+    assert txt(e) == "  // a\n\n  //   b\n"
+    e.toggle_comment()
+    assert txt(e) == "  a\n\n    b\n"
+}
+
+test "tab indents several lines, else inserts one level" {
+    let e = ed("a\nb")
+    e.select(Sel { anchor: 0, caret: 3 })
+    e.tab()
+    assert txt(e) == "  a\n  b"
+    e.indent(true)
+    assert txt(e) == "a\nb"
+    e.select(Sel.at(1))
+    e.tab()
+    assert txt(e) == "a  \nb"
+}
+
+test "up and down remember the column across a short line" {
+    let e = ed("abcdef\nx\nabcdef", 5)
+    e.move_by(.Down, false)
+    assert e.main().caret == 8
+    e.move_by(.Down, false)
+    assert e.main().caret == 14
+    e.move_by(.DocEnd, true)
+    assert e.main().anchor == 14 && e.main().caret == 15
+}
+
+test "accents and CRLF move as one character" {
+    let e = ed("é\r\nb")
+    e.move_by(.Right, false)
+    assert e.main().caret == 2
+    e.move_by(.Right, false)
+    assert e.main().caret == 4
+    e.erase(.Char, false)
+    assert txt(e) == "éb"
+}
+
+test "find wraps, ignores case, and replaces as one step" {
+    let e = ed("Cat cat CAT")
+    let all = e.find_all("cat", false)
+    assert all.len() == 3 && e.find_all("cat", true).len() == 1
+    assert e.find_step(all, true) == 1 && e.find_step(all, true) == 2
+    assert e.find_step(all, false) == 1 && e.find_step(all, false) == 3
+    e.replace_all(all, "dog")
+    assert txt(e) == "dog dog dog"
+    let _ = e.undo_step()
+    assert txt(e) == "Cat cat CAT"
+}
+
+test "a file changed on disk replaces a clean tab, never unsaved edits" {
+    let e = ed("one\ntwo", 5)
+    assert e.reload("one\nTWO!") && txt(e) == "one\nTWO!" && e.main().caret == 5
+    e.insert("x")
+    assert !e.reload("gone") && e.dirty
+    e.mark_saved(e.text)
+    assert !e.dirty
+}
+
+test "binary and non-UTF-8 files open read-only" {
+    let e = Edit.open("/w/a.bin", [1u8, 0u8, 2u8])
+    e.insert("x")
+    assert e.read_only && e.text.is_empty()
+    assert Edit.open("/w/b", [0xFFu8, 0x41u8]).read_only
+}

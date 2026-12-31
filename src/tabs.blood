@@ -1,0 +1,65 @@
+/// Open-file tabs, VS Code style (port of `TabList`). "" stands for "none".
+namespace sightline
+
+pub struct TabList {
+    pub paths: Vec<str> = []
+    pub active: str = ""
+    pub preview: str = ""
+}
+
+pub fn TabList.index_of(t: TabList, path: str) -> Option<u64> {
+    for i in 0..t.paths.len() { if t.paths[i] == path { return .Some(i) } }
+    .None
+}
+
+/// Opens or activates `path`; answers the preview tab it replaced ("" if none).
+pub fn TabList.open(mut t: TabList, path: str, as_preview: bool, preview_dirty: bool = false) -> str {
+    if t.index_of(path).is_some() {
+        t.active = path.clone()
+        if !as_preview { t.pin(path) }
+        return ""
+    }
+    if as_preview && !t.preview.is_empty() && !preview_dirty {
+        if t.index_of(t.preview) is .Some(i) {
+            let old = t.preview.clone()
+            t.paths[i] = path.clone()
+            t.preview = path.clone()
+            t.active = path.clone()
+            return old
+        }
+    }
+    let at = match t.index_of(t.active) { .Some(i) => i + 1, .None => t.paths.len() }
+    t.paths.insert(at, path.clone()) ?? t.paths.push(path.clone())
+    t.active = path.clone()
+    if as_preview { t.preview = path.clone() }
+    ""
+}
+
+pub fn TabList.pin(mut t: TabList, path: str) { if t.preview == path { t.preview = "" } }
+
+/// Closes `path`. The new active tab is the nearest to the right, else to the left, whose path
+/// starts with `within` (pass "" for any tab).
+pub fn TabList.close(mut t: TabList, path: str, within: str = "") {
+    let .Some(at) = t.index_of(path) else { return }
+    let _ = try t.paths.remove(at)
+    if t.preview == path { t.preview = "" }
+    if t.active != path { return }
+    t.active = ""
+    for i in at..t.paths.len() {
+        if t.paths[i].starts_with(within) { t.active = t.paths[i].clone(); return }
+    }
+    let i = at
+    while i > 0 {
+        i -= 1
+        if t.paths[i].starts_with(within) { t.active = t.paths[i].clone(); return }
+    }
+}
+
+/// The tab `offset` steps from the active one, wrapping around.
+pub fn TabList.neighbor(t: TabList, forward: bool) -> str {
+    let n = t.paths.len()
+    if n == 0 { return "" }
+    let .Some(i) = t.index_of(t.active) else { return t.paths[0].clone() }
+    let k = if forward { (i + 1) % n } else { (i + n - 1) % n }
+    t.paths[k].clone()
+}

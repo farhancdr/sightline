@@ -1,0 +1,101 @@
+/// The other half of `swift/bench/main.swift`: the same operations on the same inputs, through the port's code.
+/// Built by `swift/bench/run.sh` as `sightline.bench.main`.
+namespace sightline
+
+priv fn time_op(name: str, body: || -> u64 from { body }) needs { std.sys.Clock, std.sys.Stdio } {
+    let t: Vec<u64> = []
+    let check: u64 = 0
+    let began = std.sys.Clock.now()
+    while t.len() < 5 || (std.sys.Clock.now() - began < 1_500_000_000 && t.len() < 400) {
+        let s = std.sys.Clock.now()
+        check = body()
+        t.push(std.sys.Clock.now() - s)
+    }
+    t.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let _ = try std.sys.Stdio.write_out("${name}\t${ms(t[t.len() / 2])}\t${ms(t[0])}\t${check}\n")
+}
+
+/// Nanoseconds as milliseconds with 3 decimals.
+priv fn ms(ns: u64) -> str {
+    let us = (ns + 500) / 1000
+    let rest = us % 1000
+    "${us / 1000}.${if rest < 100 { "0" } else { "" }}${if rest < 10 { "0" } else { "" }}${rest}"
+}
+
+priv fn letter(k: RowKind) -> str { match k { .Context => "c", .Removed => "r", .Added => "a", .Filler => ".", .Separator => "s" } }
+
+priv fn list_text(v: Vec<u64>) -> str { "[${std.text.join([("${n}") for n in v], ", ")}]" }
+
+priv fn changed_text(d: DiffDoc, c: Cell) -> str { text_of(d.text.view_of()[c.start + c.em_at..c.start + c.em_at + c.em_len]) }
+
+priv fn index_of_paths(raw: [u8]) -> FileIndex { let ix = FileIndex {}; ix.add_listing(0, "", raw); ix }
+
+priv fn dump(dir: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o: std.bytes.Bytes = std.bytes.Bytes.new()
+    let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(dir)? if e.name.ends_with(".diff")]
+    names.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    for f in names {
+        let d = build_diff(std.sys.Fs.read("${dir}/${f}")?, DEFAULT_ROW_LIMIT)
+        o.push_str("== ${f} +${d.additions} -${d.deletions} ${list_text(d.change_rows)} ${list_text(d.inline_change_rows)}\n")
+        if !d.message.is_empty() { o.push_str("${d.message}\n"); continue }
+        for r in d.rows {
+            if r.left.kind == .Separator { o.push_str("s ${d.cell_text(r.left)}\n"); continue }
+            o.push_str("${letter(r.left.kind)} ${r.left.number} ${d.cell_text(r.left)} [${changed_text(d, r.left)}] | ")
+            o.push_str("${letter(r.right.kind)} ${r.right.number} ${d.cell_text(r.right)} [${changed_text(d, r.right)}]\n")
+        }
+        for r in d.inline {
+            if r.cell.kind == .Separator { o.push_str("is ${d.cell_text(r.cell)}\n"); continue }
+            o.push_str("i${letter(r.cell.kind)} ${r.old} ${r.new} ${d.cell_text(r.cell)}\n")
+        }
+    }
+    let s = parse_status(std.sys.Fs.read("${dir}/status.txt")?)
+    o.push_str("status ${s.head_label()} ${s.ahead} ${s.behind} ${s.changed_count()}\n")
+    for a in [Area.Staged, Area.Unstaged] { for i in s.section(a) { o.push_str("${text_of([s.files[i].code])} ${s.files[i].path}\n") } }
+    for c in parse_log(std.sys.Fs.read("${dir}/log.txt")?) { o.push_str("${c.sha} ${c.subject}\n") }
+    let ix = index_of_paths(std.sys.Fs.read("${dir}/paths.txt")?)
+    for q in ["userserv", "cfg", "idxts", "zzzz"] { for h in ix.search(q, .None, 60) { o.push_str("${q} ${h.score} ${h.len}\n") } }
+    for r in scan_repos("${dir}/workspace") { o.push_str("repo ${r.rel}\n") }
+    std.sys.Fs.write_atomic(out, o.view_of())?
+}
+
+priv fn load(dir: str, n: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read("${dir}/${n}") ?? [] }
+
+fn run_bench() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    let dir = std.sys.Env.arg(1) ?? ""
+    if (std.sys.Env.arg(0) ?? "") == "dump" {
+        let _ = dump(dir, std.sys.Env.arg(2) ?? "") catch { _ => return 1 }
+        return 0
+    }
+    for n in ["medium", "large", "huge"] {
+        let d = load(dir, "${n}.ts.diff")
+        time_op("diff rows, ${n}") { => build_diff(d, DEFAULT_ROW_LIMIT).rows.len() }
+        time_op("diff rows + colors, ${n}") { =>
+            let doc = build_diff(d, DEFAULT_ROW_LIMIT)
+            let c = highlight(doc, "x.ts")
+            doc.rows.len() + (if c.spans.len() == 1 { 1 } else { 0 })
+        }
+    }
+    let st = load(dir, "status.txt")
+    let lg = load(dir, "log.txt")
+    let pt = load(dir, "paths.txt")
+    time_op("git status parse, 5,000 files") { => parse_status(st).files.len() }
+    time_op("git log parse, 5,000 commits") { => parse_log(lg).len() }
+    time_op("quick open index, 50,000 files") { => index_of_paths(pt).entries.len() }
+    let ix = index_of_paths(pt)
+    time_op("quick open search, name match") { => ix.search("userserv", .None, 60).len() }
+    time_op("quick open search, fuzzy") { => ix.search("cfgidx", .None, 60).len() }
+    let repos = scan_repos("${dir}/workspace")
+    time_op("find repos on disk, 48 repos") { => scan_repos("${dir}/workspace").len() }
+    time_op("git status of all 48 repos") { =>
+        let paths: Vec<str> = [r.path.clone() for r in repos]
+        let counts: Vec<u64> = std.tasks.par_map_dynamic(paths, 1) { p => match try status_of(p) { .Ok(s) => s.files.len(), .Err(_) => 0 } }
+        let n: u64 = 0
+        for c in counts { n += c }
+        n
+    }
+    0
+}
+
+namespace sightline.bench
+
+pub fn main() -> u8 { provide { std.tasks.PoolTasks, std.sys.Host } { sightline.run_bench() } }

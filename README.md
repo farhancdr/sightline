@@ -80,37 +80,45 @@ So Sightline does just those things, quickly.
   the agent edits the file. **Click a task checkbox** (`- [ ]`) to tick it off: the file is updated and saved
   (⌘Z undoes it).
 - **One terminal per repo**, already `cd`'d into it and kept alive while you switch repos (⌘J to toggle,
-  ⌥J to kill and relaunch). GPU (Metal) rendering, 10,000 lines of scrollback, and your Nerd Font is picked up
+  ⌥J to kill and relaunch). GPU (Metal) rendering, and your Nerd Font is picked up
   automatically so prompt icons render. Terminal colors stay dark by default (View → Terminal Colors).
 
 **Light**
-- Native SwiftUI/AppKit, about 4 MB, no Electron, no extensions, no language servers, no indexing of `node_modules`.
+- Native, a download of a few MB, no Electron, no extensions, no language servers, no indexing of `node_modules`.
 - GitHub Light/Dark themed (System, Light or Dark).
+
+## Built with Blood
+
+Sightline is written in [Blood](https://github.com/anomalyco/blood), a new programming language for native apps. Blood is
+early pre-alpha; Sightline 1.0.0 is planned for when Blood reaches 1.0.0.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.png"><img alt="A side-by-side diff" src="docs/images/diff-light.png"></picture>
+
+| | |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-dark.png"><img alt="Editor with file tree and line blame" src="docs/images/editor-light.png"></picture><br>**Editor**: syntax colors, line blame, Vim mode, several cursors | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/terminal-dark.png"><img alt="Inline diff above a terminal" src="docs/images/terminal-light.png"></picture><br>**Terminal** per repo, under an inline diff |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.png"><img alt="Search results next to the editor" src="docs/images/search-light.png"></picture><br>**Search** in files, in one repo or all of them | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/markdown-dark.png"><img alt="Markdown preview with task checkboxes" src="docs/images/markdown-light.png"></picture><br>**Markdown preview** with clickable tasks |
+
+### How fast it is
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.svg"><img alt="Time to load, Blood against SwiftUI: big project 0.64 s against 1.51 s, real workspace 0.53 against 1.27, document with 24 Mermaid diagrams 2.77 against 2.56, with 2 diagrams 1.10 against 1.83" src="docs/images/benchmark-light.svg"></picture>
+
+Sightline's first version was in SwiftUI, so the same app exists twice. With many Mermaid diagrams the two are about equal:
+Mermaid itself does most of the work there. [All the numbers and how they were measured](swift/BENCHMARK.md).
 
 ## Install
 
-Requires macOS 14 (Sonoma) or later, on Apple Silicon or Intel.
-
-**Download** the latest `Sightline-x.y.z.dmg` from
-[Releases](https://github.com/farhancdr/sightline/releases/latest), open it and drag Sightline to Applications.
-Every push to `main` that changes the app publishes a new release automatically
-([workflow](.github/workflows/release.yml)).
-
-Or build it from source:
-
-```bash
-git clone https://github.com/farhancdr/sightline.git
-cd sightline
-make install     # builds Sightline.app and copies it to /Applications
-# or
-make dmg         # universal build/Sightline-<version>.dmg with a drag-to-Applications window
-```
-
-You need Xcode 26+ (Swift 6.2 toolchain). The package builds in Swift 5 language mode.
+Download `Sightline-Blood-x.y.z.dmg` from [Releases](https://github.com/farhancdr/sightline/releases/latest), open it and
+drag the app to Applications. It needs Apple Silicon and macOS 15 or later.
 
 Builds aren't notarized yet, so the first time you open a downloaded build, macOS blocks it. Allow it once
 via **System Settings → Privacy & Security → Open Anyway**, or run
-`xattr -dr com.apple.quarantine /Applications/Sightline.app`. Builds you make locally aren't affected.
+`xattr -dr com.apple.quarantine "/Applications/Sightline Blood.app"`. Builds you make locally aren't affected.
+
+Every push to `main` that changes the app publishes a new release automatically
+([workflow](.github/workflows/release.yml)).
+
+**Not there yet:** dragging files between Finder and the file explorer (moving inside it works), and an Intel build.
 
 ## Shortcuts
 
@@ -160,38 +168,28 @@ via **System Settings → Privacy & Security → Open Anyway**, or run
 
 ## Development
 
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28.
+
 ```bash
-make run        # debug build and launch (swift run)
-make test       # unit tests
-make app        # release .app for this Mac's architecture: build/Sightline.app
-make universal  # Apple Silicon + Intel .app
-make dmg        # universal DMG (scripts/layout-dmg.sh asks Finder to lay out the window;
-                # macOS may ask once to allow it)
-
-# Smoke test against a real workspace:
-SIGHTLINE_ROOT=~/path/to/your/workspace swift test --filter LiveRootTests
-
-# Next release version (what CI will publish): bump CFBundleShortVersionString in
-# Resources/Info.plist to start a new major/minor series, otherwise CI bumps the patch.
-scripts/next-version.sh
-
-# Re-render the DMG background and README banner after editing the SVGs in Resources/Design/source:
-swift scripts/render-assets.swift
-tiffutil -cathidpicheck Resources/dmg-background.png Resources/dmg-background@2x.png -out Resources/dmg-background.tiff
+make run ROOT=~/some/workspace   # build and open a folder
+make test                        # type check and unit tests
+make smoke                       # opens the built app; fails if loading takes over 3 s
+make app                         # build/Sightline Blood.app
+make install                     # the same, into /Applications
+make dmg                         # DMG with a drag-to-Applications window (macOS may ask once to let it use Finder)
+make pictures                    # retakes this page's pictures on a made-up workspace
 ```
 
 ```
-Sources/Sightline/
-  App/            entry point, menu commands, app delegate
-  Git/            git process wrapper, status/diff/branch/commit commands, diff model
-  Store/          app state, repo scanner, FSEvents watcher, file explorer model, ⌘P index
-  Editor/         editor session, line-number gutter, syntax highlighter and language rules
-  Terminal/       one SwiftTerm terminal per repo
-  Views/          SwiftUI and AppKit views (sidebar, changes, diff, explorer, palette, commit box)
-  Support/        GitHub Primer color palette
-Resources/        Info.plist, icons, DMG background, welcome illustration, Design/ sources
-scripts/          DMG layout and asset rendering
+src/              the app, in Blood; mac_ui.m draws the parts macOS owns (menu bar, toolbar, Mermaid's web view)
+Resources/        Info.plist, icons, DMG background, Mermaid, Design/ sources
+scripts/          DMG layout, pictures, asset rendering, next release version
+docs/images/      the pictures above
+swift/            the first version, in SwiftUI, and how the two compare
 ```
+
+`scripts/next-version.sh` prints the version the next release gets. To start a new major or minor series, change
+`CFBundleShortVersionString` in `Resources/Info.plist`.
 
 ### Design notes
 
@@ -205,9 +203,8 @@ scripts/          DMG layout and asset rendering
 
 ## Third-party
 
-- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) (MIT): terminal emulator
-- [swift-markdown](https://github.com/swiftlang/swift-markdown) (Apache 2.0): markdown parser
-- [Mermaid](https://mermaid.js.org) (MIT): diagrams in the markdown preview, bundled at
+- [Blood](https://github.com/anomalyco/blood) and its UI, terminal, Markdown and syntax packages
+- [Mermaid](https://mermaid.js.org) (MIT): diagrams in the Markdown preview, bundled at
   `Resources/Vendor/mermaid.min.js` ([license](Resources/Vendor/MERMAID-LICENSE)); update with
   `scripts/update-mermaid.sh <version>`
 

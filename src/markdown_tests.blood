@@ -1,0 +1,178 @@
+namespace sightline
+
+priv fn page(src: str, w: f32) -> MdPage { md_layout(md_blocks(src), w, MdPlace {}, []) { t, _face, pt => t.len().to_f32() * pt * 0.5 } }
+
+priv fn words(p: MdPiece) -> str { p.text.clone() }
+
+test "markdown: blocks, nesting and styles" {
+    let b = md_blocks("# Title\n\nSome **bold** and `code`.\n\n- one\n  1. inner\n- two\n\n> quoted\n\n---\n")
+    assert b[0].kind is .Heading(1)
+    assert b[1].cells[0][1].bold && b[1].cells[0][3].code
+    assert b[2].marker == "•" && b[2].depth == 1
+    assert b[3].marker == "1." && b[3].depth == 2
+    assert b[4].marker == "•" && b[4].depth == 1
+    assert b[5].quotes.len() == 1 && b[5].depth == 0
+    assert b[6].kind is .Rule
+}
+
+test "markdown: tasks know their source line, also in quotes and after code" {
+    let b = md_blocks("a\n\n- [ ] one\n- [x] two\n\n```\n- [ ] not a task\n```\n\n> - [ ] three\n")
+    let found: Vec<(u64, bool)> = [(x.task, x.done) for x in b if x.task > 0]
+    assert found == [(3, false), (4, true), (10, false)]
+}
+
+test "markdown: task marks" {
+    let t = "- [ ] a\n  1. [x] b\n> * [X] c\n- [] d\ntext [ ] e\n- [ ]\n"
+    assert task_mark(std.bytes.of_str(t), 1) == .Some(3)
+    assert task_mark(std.bytes.of_str(t), 2) == .Some(14)
+    assert task_mark(std.bytes.of_str(t), 3) is .Some(_)
+    for n in [4u64, 5, 9] { assert task_mark(std.bytes.of_str(t), n) is .None }
+    assert task_mark(std.bytes.of_str(t), 6) is .Some(_)
+}
+
+test "markdown: long text wraps inside the page, words stay whole" {
+    let text = ""
+    for _ in 0..60u64 { text.push("word ") }
+    let g = page(text, 400.0)
+    assert g.runs.len() > 3
+    for r in g.runs { assert r.x + r.w <= 400.0 - 32.0 + 8.0; assert r.text.starts_with("word") }
+    assert g.runs[1].y > g.runs[0].y
+}
+
+test "markdown: tables line up and narrow ones shrink" {
+    let g = page("| a | b |\n|---|--:|\n| one | 2 |\n| x | y |\n", 700.0)
+    let left: Vec<f32> = [r.x for r in g.runs if r.text == "a" || r.text == "one" || r.text == "x"]
+    assert left.len() == 3 && left[0] == left[1] && left[1] == left[2]
+    let g = page("| aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbb | cccccccccccccccccccccccccc dddd |\n|---|---|\n| 1 | 2 |\n", 360.0)
+    for b in g.boxes { assert b.x + b.w <= 360.0 }
+}
+
+test "markdown: raw html is reduced to its text and unsafe links are dropped" {
+    let b = md_blocks("<p align=\"center\">Hello <b>you</b></p>\n\n[x](javascript:alert(1)) [y](https://a.b)\n")
+    assert b[0].center && b[0].cells[0][0].text == "Hello " && b[0].cells[0][1].text == "you" && b[0].cells[0][1].bold
+    let links: Vec<str> = [p.link.clone() for p in b[1].cells[0] if !p.link.is_empty()]
+    assert links == ["https://a.b"]
+}
+
+test "markdown: clicking a checkbox edits and saves; links open files" {
+    let a = opened()
+    a.set.preview = true
+    a.open_at(Loc { path: "/w/api/docs/r.md" }, false)
+    a.receive(.Raw { path: "/w/api/docs/r.md", raw: std.bytes.of_str("- [ ] one\n\n[code](../a.ts)\n"), ok: true })
+    assert a.previewing() && a.md_stale()
+    a.set_page(page("- [ ] one\n\n[code](../a.ts)\n", a.detail_w()))
+    assert !a.md_stale()
+    a.outbox.clear()
+    let w = ui.Scene.open<Msg>(512, 1360.0, 860.0)
+    draw_once(a, mut w)
+    let t = a.page.tasks[0]
+    let (ox, oy) = (SIDE_W + PANEL_W + GRIP * 2.0, TOP_H + TAB_H)
+    w.input_with(mut a, .Down { x: ox + t.x + 5.0, y: oy + t.y + 5.0 }, draw, did)
+    w.input_with(mut a, .Up { x: ox + t.x + 5.0, y: oy + t.y + 5.0 }, draw, did)
+    assert body(a) == "- [x] one\n\n[code](../a.ts)\n"
+    assert a.outbox[0] is .Save { .. }
+    a.update(.Md(.Link("../a.ts")))
+    assert a.tabs.active == "/w/api/a.ts"
+}
+
+test "markdown: a YAML header is code, tasks after it keep their line, rules stay rules" {
+    let b = md_blocks("---\ntitle: A\ntags:\n  - x\n---\n\n- [ ] one\n")
+    assert b[0].kind is .Code { .. } && b[0].raw == "title: A\ntags:\n  - x\n"
+    assert b[1].task == 7
+    assert md_blocks("---\n\nplain words\n\n---\n")[0].kind is .Rule
+}
+
+test "markdown: html keeps links, images and breaks; placeholders like <gameId> stay readable" {
+    let p = html_pieces("<p align=\"center\">\n  <a href='https://a.b'><img src=\"x.png\" width=\"300\" alt=\"X\"></a><br/>text &amp; <!-- > gone --> <b>bold</b></p>")
+    assert p[0].image && p[0].src == "x.png" && p[0].wide == 300.0 && p[0].link == "https://a.b"
+    assert p[1].hard && p[2].text == "text & " && p[p.len() - 1].bold
+    let b = md_blocks("Call `/games/x` with <gameId> or a<br>new line")
+    let all = ""
+    for x in b[0].cells[0] { all.push(x.text) }
+    assert all.contains("<gameId>") && !all.contains("<br>")
+    assert attribute("<img data-src=\"no\" src=yes>", "src") == "yes"
+}
+
+test "markdown: nothing runs past the page: long words, long code, wide tables" {
+    let long = ""
+    for _ in 0..90u64 { long.push("path/") }
+    let g = page("$long\n\n```ts\n$long\n\n  x\n```\n\n| a | `$long` | c |\n|---|---|---|\n| 1 | $long | 3 |\n", 500.0)
+    for r in g.runs { assert r.x + r.w <= 470.0 }
+    for b in g.boxes { assert b.x + b.w <= 471.0 }
+}
+
+test "markdown: a picture makes its line taller and is scaled to the page" {
+    let pics: Vec<Pic> = [Pic { key: "/w/a.png", id: ui.ImageId { raw: 1u32 }, w: 1000.0, h: 500.0 }]
+    let place = MdPlace { dir: "/w/docs/", root: "/w" }
+    let g = md_layout(md_blocks("![A](../a.png)\n\nafter\n\n![gone](b.png)\n"), 464.0, place, pics) { t, _face, pt => t.len().to_f32() * pt * 0.5 }
+    assert g.pics.len() == 1 && g.pics[0].w == 400.0 && g.pics[0].h == 200.0
+    assert g.runs[0].text == "after" && g.runs[0].y > g.pics[0].y + 200.0
+    assert g.used == ["/w/a.png", "/w/docs/b.png"]
+}
+
+test "markdown: dragging picks text, a click on a link still opens it" {
+    let a = opened()
+    a.set.preview = true
+    a.open_at(Loc { path: "/w/api/docs/r.md" }, false)
+    a.receive(.Raw { path: "/w/api/docs/r.md", raw: std.bytes.of_str("one\n\ntwo\n"), ok: true })
+    a.set_page(page("one\n\ntwo\n", a.detail_w()))
+    a.update(.Md(.Press { x: 10.0, y: 30.0, extend: false }))
+    a.update(.Md(.Drag { x: 11.0, y: 31.0 }))
+    assert a.page.from == a.page.to
+    a.update(.Md(.Drag { x: 200.0, y: 70.0 }))
+    a.outbox.clear()
+    a.update(.Md(.Release("https://a.b")))
+    assert a.page.from != a.page.to && a.outbox.is_empty()
+    a.update(.Md(.Press { x: 10.0, y: 30.0, extend: false }))
+    a.update(.Md(.Release("https://a.b")))
+    let went = false
+    for j in a.outbox { if j is .OpenUrl { .. } { went = true } }
+    assert went
+}
+
+test "markdown: the full stop after bold text stays with its word" {
+    // 10 letters of 7 points each fit in 80: "aaaa bbbbb" does, its full stop doesn't.
+    let g = page("aaaa **bbbbb**. c", 134.0)
+    for r in g.runs { assert !r.text.starts_with(".") || r.x > 40.0 }
+}
+
+test "markdown: a diagram opens large; zooming keeps the place under the pointer" {
+    let a = opened()
+    a.pics.push(Pic { key: "d", id: ui.ImageId { raw: 1u32 }, w: 640.0, h: 390.0 })
+    a.zoom_open("d")
+    assert a.overlay == .Picture && a.zoom.scale == 2.0 && a.zoom.x == 40.0
+    a.update(.Zoom(.By { factor: 0.5, x: 40.0, y: 40.0 }))
+    assert a.zoom.scale == 1.0 && a.zoom.x == 40.0 && a.zoom.y > 40.0
+    a.update(.Zoom(.Press { x: 100.0, y: 100.0 }))
+    a.update(.Zoom(.Drag { x: 150.0, y: 100.0 }))
+    a.update(.Zoom(.Up))
+    assert a.zoom.x == 90.0 && a.overlay == .Picture
+    a.update(.Zoom(.Press { x: 100.0, y: 100.0 }))
+    a.update(.Zoom(.Up))
+    assert a.overlay == .None
+}
+
+test "markdown: wrapped code breaks after a space, or anywhere when there is none" {
+    assert row_starts("aaaa bbbb cccc", 10) == [0, 10]
+    assert row_starts("aaaa bbb cccccc", 10) == [0, 9]
+    assert row_starts("aaaaaaaaaaaaaaaaaaaaaaaaa", 10) == [0, 10, 20]
+    assert row_starts("aaaaaaaaaa", 10) == [0]
+    assert row_starts("", 10) == [0]
+    let g = page("```\n${"word ".repeat(60)}\n```\n", 500.0)
+    for r in g.runs { assert r.x + r.w <= 470.0 && !r.text.starts_with("ord") }
+}
+
+test "markdown: closing the page's tab gives its pictures back" {
+    let a = opened()
+    a.page.path = "/w/api/docs/gone.md"
+    a.pics.push(Pic { key: "d", id: ui.ImageId { raw: 7u32 }, w: 10.0, h: 10.0 })
+    a.drop_pictures()
+    assert a.pics.is_empty() && a.unused.len() == 1 && a.page.path.is_empty()
+}
+
+test "markdown: a very wide diagram opens readable, from its start" {
+    let a = opened()
+    a.pics.push(Pic { key: "d", id: ui.ImageId { raw: 1u32 }, w: 7000.0, h: 80.0 })
+    a.zoom_open("d")
+    assert a.zoom.scale == 0.7 && a.zoom.x == 40.0
+}

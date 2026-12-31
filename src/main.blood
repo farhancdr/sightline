@@ -1,0 +1,391 @@
+/// Sightline in Blood. `sightline [folder]` opens the window on a workspace.
+///
+/// `--shot out.png` saves the window once everything has loaded and quits; `--select path` opens that
+/// change first, `--history` / `--inline` / `--query text` pick what is shown. `--ready` prints the time to
+/// the first loaded frame and quits. All of it is for checks and benchmarks.
+namespace sightline
+
+priv struct Options {
+    root: str = ""
+    shot: str = ""
+    select: str = ""
+    query: str = ""
+    history: bool = false
+    repo: str = ""
+    inline: bool = false
+    ready: bool = false
+    theme: str = ""
+    open: str = ""
+    panel: str = ""
+    grep: str = ""
+    /// The pointer on a row, like "row:3", "tree:2" or "line:5"; the row's tooltip is its text after a comma.
+    hover: str = ""
+    /// "files" or "branches".
+    picker: str = ""
+    /// How far down the Markdown preview is.
+    scroll: str = ""
+    term: str = ""
+    preview: bool = false
+}
+
+priv fn options() -> Options needs { std.sys.Env } {
+    let o = Options {}
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        i += 1
+        let value = std.sys.Env.arg(i) ?? ""
+        match a {
+            "--shot" => { o.shot = value; i += 1 }
+            "--select" => { o.select = value; i += 1 }
+            "--repo" => { o.repo = value; i += 1 }
+            "--query" => { o.query = value; i += 1 }
+            "--theme" => { o.theme = value; i += 1 }
+            "--open" => { o.open = value; i += 1 }
+            "--panel" => { o.panel = value; i += 1 }
+            "--grep" => { o.grep = value; i += 1 }
+            "--hover" => { o.hover = value; i += 1 }
+            "--scroll" => { o.scroll = value; i += 1 }
+            "--picker" => { o.picker = value; i += 1 }
+            "--term" => { o.term = value; i += 1 }
+            "--preview" => o.preview = true
+            "--history" => o.history = true
+            "--inline" => o.inline = true
+            "--ready" => o.ready = true
+            _ => o.root = a
+        }
+    }
+    o
+}
+
+/// Changes are watched for; this only catches what a watcher can miss, like a network folder.
+priv const REFRESH_MS: i64 = 30_000
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.tasks.PoolTasks, std.sys.Host, WakeSys, MacUi, Pictures, std.os.Libc, pty.PtySys } {
+        let began = std.sys.Clock.now()
+        let o = options()
+        let root = std.sys.Fs.resolve(if o.root.is_empty() { "." } else { o.root }) ?? "."
+        let home = std.sys.Env.var("HOME") ?? ""
+        let set = load_settings(settings_path(home))
+        let dark = system_is_dark()
+        // Opened from Finder there is no folder argument: go back to the last one.
+        if o.root.is_empty() && !set.root.is_empty() && (root == "/" || root == home) { root = set.root.clone() }
+        if o.root.is_empty() && root == "/" { root = "" }
+        if o.theme.len() > 0 { set.theme = o.theme.clone() }
+        run_window(o, root, began, set, home, dark, std.sys.Env.var("SHELL") ?? "/bin/zsh")
+    }
+}
+
+/// macOS writes this preference only in dark mode.
+priv fn system_is_dark() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    cmd.args = ["read", "-g", "AppleInterfaceStyle"]
+    match try std.sys.run_bytes(cmd, 4096) { .Ok(out) => out.status is .Code { code: 0 }, .Err(_) => true }
+}
+
+priv const TERM_FACE: u8 = 16
+
+/// A Nerd Font's file when one is installed (prompt icons), else "" for the system's monospaced font.
+priv fn nerd_font(home: str) -> str needs { std.sys.Fs } {
+    let best = ""
+    for dir in ["$home/Library/Fonts", "/Library/Fonts"] {
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if e.name.contains("NerdFontMono-Regular") { return "$dir/${e.name}" }
+            if best.is_empty() && e.name.contains("NerdFont-Regular") { best = "$dir/${e.name}" }
+        }
+    }
+    best
+}
+
+priv fn term_cell(sh: ui.Window, face: u8) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let base = ui.terminal.CellMetrics.default_mono()
+    let w = sh.measure_text("MMMMMMMMMM", 12.0, face, "") / 10.0
+    let cell_w = if w > 2.0 { w } else { base.cell_w }
+    match sh.font_metrics(12.0, face) {
+        .Some(f) => if f.valid() { ui.terminal.CellMetrics { cell_w, cell_h: std.f32.max(f.line_h() * 1.08, 12.0), ascent: f.ascent, descent: f.descent, ..base } } else { ui.terminal.CellMetrics { cell_w, ..base } }
+        .None => ui.terminal.CellMetrics { cell_w, ..base }
+    }
+}
+
+priv fn lay_out(sh: ui.Window, blocks: Vec<MdBlock>, width: f32, place: MdPlace, pics: Vec<Pic>) -> MdPage needs { ui.WindowHost } {
+    md_layout(blocks, width, place, pics) { t, face, pt => sh.measure_text(t, pt, face, "") }
+}
+
+/// `mac_ui.m`. Main thread only.
+pub extern service MacUi {
+    fn show(wake: i32, items: [u8], subtitle: [u8]) -> i32 = "sightline_ui_show"
+    fn next() -> i32 = "sightline_ui_next"
+    fn popup(items: [u8]) -> i32 = "sightline_ui_popup"
+    fn dark() -> i32 = "sightline_ui_dark"
+    fn beep() = "sightline_ui_beep"
+    /// Starts drawing a Mermaid diagram; answers its ticket.
+    fn diagram(source: [u8], dark: i32) -> i32 = "sightline_ui_diagram"
+    /// A diagram that is done: its ticket, negative when it can't be drawn, 0 for none.
+    fn diagram_done() -> i32 = "sightline_ui_diagram_done"
+    /// Gives the pages of a buffer back to macOS: its contents are gone after this.
+    fn forget(mut bytes: [u8]) = "sightline_ui_forget"
+}
+
+/// Right-click menu items have ids from here on, and shortcuts add `BY_KEY`; `mac_ui.m` has the same number.
+priv const POPUP: u64 = 1000
+priv const BY_KEY: u64 = 1_048_576
+
+/// Does what was clicked in the menu bar, the toolbar or a right-click menu.
+priv fn run_menus(mut a: App, mut popup: Vec<MenuItem>) needs { MacUi } {
+    loop {
+        let got = MacUi.next()
+        if got <= 0 { return }
+        let by_key = got.to_u64() >= BY_KEY
+        let id = got.to_u64() % BY_KEY
+        let from = if id >= POPUP { std.mem.replace(mut popup, []) } else { a.menu_items() }
+        let at = if id >= POPUP { id - POPUP } else { id - 1 }
+        match move (try from.remove(at)) {
+            .Ok(m) => {
+                // ⇧⌘L is Pull in the menu, but "all occurrences" while typing in the editor.
+                if by_key && a.typing && m.msg is .Sync(1) { a.update(.InEditor(.AllOccurrences)) } else { a.update(move m.msg) }
+            }
+            .Err(_) => ()
+        }
+    }
+}
+
+/// Hands the queued jobs to the workers.
+priv fn flush(mut a: App, jobs: std.sync.Channel<Job>) {
+    let work = std.mem.replace(mut a.outbox, [])
+    for j in move work { let _ = jobs.send(move j) }
+}
+
+/// Where the keyboard goes for a `Focus`.
+priv fn focus_key(f: Focus, p: Panel) -> ui.Id {
+    let root = ui.key("root")
+    let panel = root.child("cols").child("panel")
+    let detail = root.child("cols").child("detail")
+    match f {
+        .Query | .Prompt => root.child("shade").child("card").child("query")
+        .Filter => root.child("cols").child("side").child("filter").child("qbox").child("q")
+        .Search => panel.child("search").child("box").child("q")
+        .Tree => panel.child("tree")
+        .Zoom => root.child("zoom")
+        .Answer => root.child("shade").child("card").child("b").child("yes")
+        .Message => panel.child("commit").child("message")
+        .List => panel.child(if p == .History { "log" } else { "files" })
+        .Files => detail.child("cbody").child("cfiles")
+        .Diff => detail.child("body")
+        .Repos => root.child("cols").child("side").child("list")
+        .Find => detail.child("find").child("a").child("q")
+        .Terminal => detail.child("term")
+        .Editor | .None => detail.child("editor")
+    }
+}
+
+priv fn run_window(o: Options, root: str, began: u64, set: Settings, home: str, dark: bool, program: str) -> u8
+    needs { ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, WakeSys, MacUi, Pictures, pty.PtySys }
+{
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Done> = std.sync.Channel.unbounded()
+    let roots: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let code: u8 = 0
+    let ends = open_wake()
+    let live: Vec<Live> = []
+    scope {
+        // Two workers: a slow fetch or index never holds up a diff.
+        let one = fork { serve(jobs, answers, ends.write) }
+        let two = fork { serve(jobs, answers, ends.write) }
+        let eyes = fork { watch_all(roots, answers, ends.write) }
+        // Checks and screenshots leave the saved preferences alone.
+        let testing = !o.shot.is_empty() || o.ready
+        let a = App { set: set.clone(), scratch: "${dir_name(settings_path(home))}blame.tmp" }
+        if o.inline { a.set.inline = true }
+        a.set.root = root.clone()
+        a.pick_here = set.pick_here
+        a.start(root)
+        if !testing { a.send(.LoginPath { program: program.clone() }) }
+        flush(mut a, jobs)
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        let staged = false
+        let settled: u64 = 0
+        let watched = ""
+        let measured = false
+        let shown = ""
+        let resizing = false
+        let popup: Vec<MenuItem> = []
+        a.editors = installed_editors()
+        let nerd = nerd_font(home)
+        while r.next(
+            mut a,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, s.window_title(), ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.Size { w: 1400.0, h: 880.0 }, min: .Some(ui.Size { w: 1000.0, h: 600.0 }), tabbed: true }, theme: if s.light { .Light } else { .Dark }
+                })
+                sh.on_quit(.Quit)
+                // Only while something waits for quiet: an idle app should not wake up.
+                if s.blame_due || !s.notice.is_empty() { sh.every("settle", std.time.millis(700), .Settle) }
+                if !s.tip.text.is_empty() && !s.tip.done { sh.every("tip", std.time.millis(600), .ShowTip) }
+                sh.fd(ends.read, .Poll)
+                for f in s.term_fds { if f >= 0 { sh.fd(f, .Poll) } }
+                if s.term_next > 0 { sh.at("term", s.term_next, .Poll) }
+                sh.every("refresh", std.time.millis(REFRESH_MS), .Refresh)
+            },
+            { _w, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds =>
+                drain_wake(ends.read)
+                while answers.try_recv() is .Ok(d) { s.receive(move d) }
+                run_menus(mut s, mut popup)
+                s.update(move msg)
+                if s.focus != .None && s.focus != s.focused { cmds.focus(focus_key(s.focus, s.panel)) }
+                s.focused = s.focus
+                if s.quitting { cmds.quit() }
+                flush(mut s, jobs)
+            },
+        ) {
+            a.now = std.sys.Clock.wall().ns / 1_000_000_000
+            let light = a.set.theme == "light" || (a.set.theme != "dark" && MacUi.dark() == 0)
+            if a.light != light { a.light = light; r.wake_now() }
+            if r.is_open(ui.app.MAIN) {
+                let under = match a.status() { .Some(s) => s.head_label(), .None => "" }
+                let text = menu_text(a.menu_items(), 1)
+                let now = "$text$under"
+                if now != shown && MacUi.show(ends.write, std.bytes.of_str(text), std.bytes.of_str(under)) == 1 { shown = now }
+                if std.mem.replace(mut a.popup, .None) is .Some(c) {
+                    popup = a.context_items(c)
+                    if !popup.is_empty() { let _ = MacUi.popup(std.bytes.of_str(menu_text(popup, POPUP))) }
+                }
+            }
+            if r.window(ui.app.MAIN) is .Some(info) { a.win_w = info.w; a.win_h = info.h }
+            if std.mem.replace(mut a.clip, .None) is .Some(text) { let _ = r.with_window(ui.app.MAIN) { mut sh => { let _ = sh.clipboard_write(text) } } }
+            let edge = a.edge.is_some() || a.sizing.is_some() || a.on_divider || a.dividing
+            if edge != resizing { resizing = edge; let _ = r.with_window(ui.app.MAIN) { mut sh => { let _ = sh.set_cursor(if edge { .ResizeEW } else { .Default }) } } }
+            if std.mem.replace(mut a.beep, false) { MacUi.beep() }
+            if a.want_paste {
+                a.want_paste = false
+                let text = ""
+                let _ = r.with_window(ui.app.MAIN) { mut sh => text = sh.clipboard_read() ?? "" }
+                a.update(.Pasted(text))
+                r.wake_now()
+            }
+            if a.root != watched && !testing { watched = a.root.clone(); let _ = roots.send(a.root.clone()) }
+            if !measured && r.is_open(ui.app.MAIN) {
+                measured = true
+                if !nerd.is_empty() { r.font(TERM_FACE, nerd); a.term_face = TERM_FACE }
+                r.font(ITALIC, "HelveticaNeue-Italic")
+                r.font(BOLD_ITALIC, "HelveticaNeue-BoldItalic")
+                let _ = r.with_window(ui.app.MAIN) { mut sh => a.cell = term_cell(sh, a.term_face) }
+            }
+            for i in 0..a.pics.len() {
+                if a.pics[i].asked { continue }
+                a.pics[i].asked = true
+                let parts = a.pics[i].key.split("|")
+                a.pics[i].ticket = MacUi.diagram(std.bytes.of_str(a.pics[i].key[parts[0].len() + parts[1].len() + 2..a.pics[i].key.len()].clone()), if parts[1] == "dark" { 1 } else { 0 })
+            }
+            loop {
+                let t = MacUi.diagram_done()
+                if t == 0 { break }
+                let .Some(i) = a.pics.find_index({ p => p.ticket == (if t < 0 { 0 - t } else { t }) }) else { continue }
+                let key = a.pics[i].key.clone()
+                if t < 0 { a.picture_done(key, ui.ImageId.none(), 0.0, 0.0) } else { a.send(.Picture { key, from: "diagram:$t" }) }
+            }
+            let arrived = std.mem.replace(mut a.arrived, [])
+            for p in mut arrived {
+                let id = ui.ImageId.none()
+                if p.tw > 0 { let _ = r.with_window(ui.app.MAIN) { mut sh => id = sh.upload_image(p.rgba.view_of(), p.tw, p.th) } }
+                a.picture_done(p.key, id, p.w, p.h)
+                if p.tw > 0 { let pixels: [u8] = std.buf.slice_mut<u8>(mut p.rgba, 0u64, p.tw * p.th * 4); MacUi.forget(mut pixels) }
+            }
+            a.drop_pictures()
+            if !a.unused.is_empty() { let old = std.mem.replace(mut a.unused, []); let _ = r.with_window(ui.app.MAIN) { mut sh => { for id in old { sh.release_image(id) } } } }
+            if a.md_stale() {
+                let blocks = md_blocks(text_of(a.edits[a.active_ix() ?? 0].text))
+                let page = MdPage {}
+                let width = a.detail_w()
+                let place = MdPlace { dir: dir_name(a.edits[a.active_ix() ?? 0].path), root: a.repo_path(), light: a.light }
+                let _ = r.with_window(ui.app.MAIN) { mut sh => page = lay_out(sh, blocks, width, place, a.pics) }
+                a.set_page(move page)
+                a.sort_pictures()
+                r.wake_now()
+            }
+            if run_terminals(mut a, mut live, program) { r.wake_now() }
+            if a.set_dirty { a.set_dirty = false; if !testing { save_settings(settings_path(home), std.json.encode_pretty(a.set)) } }
+            // Work asked for out here must not wait for the next message, which may be half a minute away.
+            flush(mut a, jobs)
+            if !testing {
+                if !staged && !a.scanning && !(o.repo.is_empty() && o.open.is_empty()) {
+                    staged = true
+                    stage_view(mut a, o)
+                    flush(mut a, jobs)
+                    r.wake_now()
+                }
+                continue
+            }
+            if !a.scanning && !staged {
+                staged = true
+                stage_view(mut a, o)
+                flush(mut a, jobs)
+                r.wake_now()
+                continue
+            }
+            // Loaded: two more frames, so the last answer is on screen.
+            let drawing = a.pics.find_index({ p => p.id.is_none() && !p.failed }) is .Some(_)
+            if o.picker == "picture" && !drawing && a.overlay == .None && !a.page.pics.is_empty() { a.zoom_open(a.page.pics[0].key.clone()) }
+            if !o.scroll.is_empty() { a.page.scroll = number(o.scroll).to_f32() }
+            if staged && !drawing && a.busy == 0 && a.outbox.is_empty() && !a.loading && !(a.blame_due && a.active_ix().is_some()) { settled += 1 } else { settled = 0 }
+            // A picture shows the last frame on screen: with images or a shell, wait until that is the finished one.
+            let quick = o.term.is_empty() && a.pics.is_empty()
+            if settled < (if quick { 3 } else if o.term.is_empty() { 15 } else { 40 }) { std.sys.Clock.sleep(std.time.millis(if quick { 0 } else if o.term.is_empty() { 20 } else { 40 })); r.wake_now(); continue }
+            if o.ready { let _ = try std.sys.Stdio.write_out("ready_ms ${(std.sys.Clock.now() - began) / 1_000_000}\n") }
+            if !o.shot.is_empty() {
+                let ok = false
+                let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(o.shot) }
+                if !ok { code = 1 }
+            }
+            r.request_quit()
+        }
+        r.close()
+        end_all_shells(move live)
+        jobs.close()
+        roots.close()
+        one.join_ok()
+        two.join_ok()
+        eyes.join_ok()
+    }
+    jobs.release()
+    roots.release()
+    answers.release()
+    code
+}
+
+priv fn serve(jobs: std.sync.Channel<Job>, answers: std.sync.Channel<Done>, wake: i32) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks, WakeSys, Pictures } {
+    let out = Out { sink: answers.sink(), wake }
+    jobs.with_receiver { rx => run_worker(rx, out) }
+    out.sink.release()
+}
+
+priv fn watch_all(roots: std.sync.Channel<str>, answers: std.sync.Channel<Done>, wake: i32) needs { std.os.Libc, std.sys.Fs, std.sys.Clock, WakeSys } {
+    let out = Out { sink: answers.sink(), wake }
+    roots.with_receiver { rx => watch_folders(rx, out) }
+    out.sink.release()
+}
+
+/// Puts the window in the state the command line asks for.
+priv fn stage_view(mut a: App, o: Options) {
+    let pick: Option<u64> = .None
+    for i in 0..a.repos.len() { if pick is .None && (a.repos[i].rel.is_empty() || a.repos.len() == 1) { pick = .Some(i) } }
+    for i in 0..a.repos.len() { if !o.repo.is_empty() && a.repos[i].rel == o.repo { pick = .Some(i) } }
+    a.update(.SelectRepo(pick ?? 0))
+    if !o.select.is_empty() { a.sel_path = o.select.clone(); a.reveal = true }
+    match o.panel { "files" => a.update(.ShowPanel(.Files)), "search" => a.update(.ShowPanel(.Search)), _ => () }
+    if !o.open.is_empty() {
+        let parts = o.open.split(":")
+        a.open_at(Loc { path: "${a.root}/${parts[0]}", line: if parts.len() > 1 { number(parts[1]) } else { 0 } }, false)
+    }
+    if !o.grep.is_empty() { a.update(.ShowPanel(.Search)); a.find.spec.text = o.grep.clone(); a.run_search() }
+    if !o.term.is_empty() { a.set.terminal = true; a.term_in.push(.Commit { text: "${o.term}\r", composed: false }) }
+    if o.preview { a.set.preview = true }
+    if o.history { a.update(.ShowPanel(.History)) }
+    if o.picker == "branches" { a.update(.Open(.Branches)) } else if o.picker == "files" { a.update(.Open(.Files)) }
+    if !o.hover.is_empty() {
+        let parts = o.hover.split(":")
+        let n = if parts.len() > 1 { number(parts[1]) } else { 0 }
+        a.hover = match parts[0] { "row" => .Row(n), "tree" => .Tree(n), "tab" => .Tab(n), "head" => .Head(n), "line" => .Line { side: if a.active_ix().is_some() { 0 } else { 2 }, row: n }, _ => .None }
+    }
+    if !o.query.is_empty() { a.update(.Open(.Files)); a.update(.Query(o.query.clone())) }
+}

@@ -1,0 +1,351 @@
+/// Unified diff → aligned side-by-side rows and inline rows (port of `DiffDocument` / `DiffParser`).
+/// All display text lives in one buffer; rows hold offsets into it, so a 50,000-row diff is a handful
+/// of allocations.
+namespace sightline
+
+pub const DEFAULT_ROW_LIMIT: u64 = 50_000
+/// Unchanged lines kept on each side of a change once a file is over the row limit.
+pub const COLLAPSED_CONTEXT: u64 = 200
+
+@derive(Copy, Eq, Show)
+pub enum RowKind { Context, Removed, Added, Filler, Separator }
+
+/// One side of a row. `number` is the 1-based file line, 0 for fillers and separators.
+@derive(Copy)
+pub struct Cell {
+    pub start: u64 = 0
+    pub len: u64 = 0
+    pub number: u64 = 0
+    pub kind: RowKind = .Filler
+    /// Changed bytes inside the line, for character-level emphasis (`em_len` 0: none).
+    pub em_at: u64 = 0
+    pub em_len: u64 = 0
+    pub cr: bool = false
+    pub no_newline: bool = false
+}
+
+@derive(Copy)
+pub struct Row { pub left: Cell, pub right: Cell }
+
+/// One inline row: `old` / `new` line numbers (0: none) and the text of its cell.
+@derive(Copy)
+pub struct InlineRow { pub old: u64, pub new: u64, pub cell: Cell }
+
+@derive(Copy)
+priv struct Pending { old: u64, new: u64, start: u64, len: u64 }
+
+pub struct DiffDoc {
+    pub text: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub rows: Vec<Row> = []
+    pub inline: Vec<InlineRow> = []
+    pub change_rows: Vec<u64> = []
+    pub inline_change_rows: Vec<u64> = []
+    pub additions: u64 = 0
+    pub deletions: u64 = 0
+    pub max_line: u64 = 0
+    pub truncated: bool = false
+    /// Shown instead of rows when not empty.
+    pub message: str = ""
+}
+
+pub fn DiffDoc.of_message(text: str) -> DiffDoc { DiffDoc { message: text.clone() } }
+
+pub fn DiffDoc.cell_text(d: DiffDoc, c: Cell) -> str {
+    text_of(d.text.view_of()[c.start..c.start + c.len])
+}
+
+/// Whole file added or deleted: one side would be entirely filler.
+pub fn DiffDoc.one_sided(d: DiffDoc) -> bool {
+    if !d.message.is_empty() { return false }
+    let left = true
+    let right = true
+    for r in d.rows {
+        if r.left.kind != .Filler { left = false }
+        if r.right.kind != .Filler { right = false }
+    }
+    left || right
+}
+
+pub fn build_diff(raw: [u8], limit: u64) -> DiffDoc {
+    let p = Parser { limit }
+    p.parse(raw)
+    if p.doc.truncated {
+        // Cutting the tail would hide every change past the limit: fold unchanged stretches instead.
+        p = Parser { limit, fold: true }
+        p.parse(raw)
+        p.doc.truncated = true
+    }
+    if p.binary { return DiffDoc.of_message("Binary file changed") }
+    if p.doc.rows.is_empty() { return DiffDoc.of_message(p.empty_reason()) }
+    p.doc
+}
+
+priv struct Parser {
+    limit: u64
+    fold: bool = false
+    doc: DiffDoc = DiffDoc {}
+    old_line: u64 = 0
+    new_line: u64 = 0
+    removed: Vec<Cell> = []
+    added: Vec<Cell> = []
+    pending: Vec<Pending> = []
+    binary: bool = false
+    old_mode: str = ""
+    new_mode: str = ""
+    renamed: str = ""
+    is_new: bool = false
+    is_deleted: bool = false
+}
+
+priv fn Parser.empty_reason(p: Parser) -> str {
+    if p.is_new { return "New empty file" }
+    if p.is_deleted { return "Empty file deleted" }
+    if !p.renamed.is_empty() { return "Renamed from ${p.renamed}, no content changes" }
+    if !p.old_mode.is_empty() && !p.new_mode.is_empty() {
+        return "File mode changed from ${p.old_mode} to ${p.new_mode}"
+    }
+    "No line changes. Only line endings or file metadata may differ."
+}
+
+priv fn Parser.parse(mut p: Parser, raw: [u8]) {
+    let in_hunk = false
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = std.bytes.find_byte(raw, at, raw.len(), '\n')
+        let line = raw[at..end]
+        at = end + 1
+        let count = p.doc.rows.len() + std.num.max(p.removed.len(), p.added.len())
+        if !p.doc.truncated && count >= p.limit { p.doc.truncated = true }
+        if line.starts_with("@@") {
+            p.end_block()
+            let (old_start, new_start) = hunk_starts(line)
+            let from = std.num.max(p.old_line, 1)
+            if !p.doc.truncated {
+                if old_start > from { p.separator(unchanged(old_start - from)) }
+                else if old_start == from && !p.doc.rows.is_empty() { p.separator("⋯") }
+            }
+            p.old_line = old_start
+            p.new_line = new_start
+            in_hunk = true
+            continue
+        }
+        if line.starts_with("diff ") {
+            p.end_block()
+            in_hunk = false
+            continue
+        }
+        if !in_hunk { p.header(line); continue }
+        if line.len() == 0 { continue }
+        let first = line[0]
+        if p.doc.truncated {
+            // Keep the +/− totals right even though the rows aren't shown.
+            if first == '+' { p.doc.additions += 1 }
+            if first == '-' { p.doc.deletions += 1 }
+            continue
+        }
+        if first == '\\' {
+            // "\ No newline at end of file": about the line just before it.
+            if p.added.len() > 0 { let i = p.added.len() - 1; p.added[i].no_newline = true }
+            else if p.removed.len() > 0 { let i = p.removed.len() - 1; p.removed[i].no_newline = true }
+            continue
+        }
+        let cr = line.len() > 1 && line[line.len() - 1] == '\r'
+        let body = if cr { line[1..line.len() - 1] } else { line[1..line.len()] }
+        let start = p.doc.text.len()
+        push_display(mut p.doc.text, body)
+        let len = p.doc.text.len() - start
+        if first == '+' {
+            p.emit_context()
+            p.added.push(Cell { start, len, number: p.new_line, kind: .Added, cr })
+            p.new_line += 1
+            p.doc.additions += 1
+        } else if first == '-' {
+            p.emit_context()
+            p.removed.push(Cell { start, len, number: p.old_line, kind: .Removed, cr })
+            p.old_line += 1
+            p.doc.deletions += 1
+        } else {
+            p.flush()
+            let c = Pending { old: p.old_line, new: p.new_line, start, len }
+            if p.fold { p.pending.push(c) } else { p.context(c) }
+            p.old_line += 1
+            p.new_line += 1
+        }
+        p.doc.max_line = std.num.max(p.doc.max_line, std.num.max(p.old_line, p.new_line))
+    }
+    p.end_block()
+    if p.doc.truncated && p.fold { p.separator("⋯ Rest of the diff not shown") }
+}
+
+priv fn Parser.header(mut p: Parser, line: [u8]) {
+    if line.starts_with("Binary files ") { p.binary = true }
+    if line.starts_with("old mode ") { p.old_mode = text_of(line[9..line.len()]) }
+    if line.starts_with("new mode ") { p.new_mode = text_of(line[9..line.len()]) }
+    if line.starts_with("rename from ") { p.renamed = text_of(line[12..line.len()]) }
+    if line.starts_with("new file mode ") { p.is_new = true }
+    if line.starts_with("deleted file mode ") { p.is_deleted = true }
+}
+
+priv fn unchanged(n: u64) -> str { if n == 1 { "⋯ 1 unchanged line" } else { "⋯ ${n} unchanged lines" } }
+
+/// Appends a line with characters that would break a row (lone CR, form feed, U+2028…) made visible.
+fn push_display(mut out: std.bytes.Bytes, b: [u8]) {
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        let width: u64 = 0
+        let mark = ""
+        if c == 0x0B { width = 1; mark = "␋" }
+        else if c == 0x0C { width = 1; mark = "␌" }
+        else if c == 0x0D { width = 1; mark = "␍" }
+        else if c == 0xC2 && i + 1 < b.len() && b[i + 1] == 0x85 { width = 2; mark = "␤" }
+        else if c == 0xE2 && i + 2 < b.len() && b[i + 1] == 0x80 && (b[i + 2] == 0xA8 || b[i + 2] == 0xA9) {
+            width = 3
+            mark = "␤"
+        }
+        if width == 0 { i += 1; continue }
+        out.push_bytes(b[run..i])
+        out.push_str(mark)
+        i += width
+        run = i
+    }
+    out.push_bytes(b[run..b.len()])
+}
+
+priv fn Parser.separator(mut p: Parser, text: str) {
+    let start = p.doc.text.len()
+    p.doc.text.push_str(text)
+    let c = Cell { start, len: text.len(), kind: .Separator }
+    p.doc.rows.push(Row { left: c, right: c })
+    p.doc.inline.push(InlineRow { old: 0, new: 0, cell: c })
+}
+
+priv fn Parser.context(mut p: Parser, c: Pending) {
+    let left = Cell { start: c.start, len: c.len, number: c.old, kind: .Context }
+    let right = Cell { number: c.new, ..left }
+    p.doc.rows.push(Row { left, right })
+    p.doc.inline.push(InlineRow { old: c.old, new: c.new, cell: right })
+}
+
+/// Emits buffered unchanged lines, folding the middle of a long run.
+priv fn Parser.emit_context(mut p: Parser) {
+    if !p.fold || p.pending.is_empty() { return }
+    let lines = std.mem.replace(mut p.pending, [])
+    let n = lines.len()
+    if n <= 2 * COLLAPSED_CONTEXT + 1 {
+        for i in 0..n { p.context(lines[i]) }
+        return
+    }
+    for i in 0..COLLAPSED_CONTEXT { p.context(lines[i]) }
+    p.separator(unchanged(n - 2 * COLLAPSED_CONTEXT))
+    for i in n - COLLAPSED_CONTEXT..n { p.context(lines[i]) }
+}
+
+priv fn Parser.end_block(mut p: Parser) {
+    p.flush()
+    p.emit_context()
+}
+
+/// Re-appends a cell's text with `note` after it (lines that differ only in their ending).
+priv fn annotate(mut text: std.bytes.Bytes, c: Cell, note: str) -> Cell {
+    let old = text_of(text.view_of()[c.start..c.start + c.len])
+    let start = text.len()
+    text.push_str(old)
+    text.push_str(note)
+    Cell { start, len: text.len() - start, ..c }
+}
+
+/// Emits a pending block of removed/added lines, pairing them row by row.
+priv fn Parser.flush(mut p: Parser) {
+    let nr = p.removed.len()
+    let na = p.added.len()
+    if nr == 0 && na == 0 { return }
+    for i in 0..std.num.min(nr, na) {
+        let r = p.removed[i]
+        let a = p.added[i]
+        let same = {
+            let t = p.doc.text.view_of()
+            t[r.start..r.start + r.len].eq(t[a.start..a.start + a.len])
+        }
+        if same {
+            if r.cr != a.cr {
+                if r.cr { r = annotate(mut p.doc.text, r, "␍") } else { a = annotate(mut p.doc.text, a, "␍") }
+            }
+            if r.no_newline != a.no_newline {
+                let note = "  ⊘ No newline at end of file"
+                if r.no_newline { r = annotate(mut p.doc.text, r, note) } else { a = annotate(mut p.doc.text, a, note) }
+            }
+        }
+        let t = p.doc.text.view_of()
+        if changed_ranges(t[r.start..r.start + r.len], t[a.start..a.start + a.len]) is .Some(c) {
+            r.em_at = c.at
+            r.em_len = c.a_len
+            a.em_at = c.at
+            a.em_len = c.b_len
+        }
+        p.removed[i] = r
+        p.added[i] = a
+    }
+    p.doc.change_rows.push(p.doc.rows.len())
+    p.doc.inline_change_rows.push(p.doc.inline.len())
+    for i in 0..std.num.max(nr, na) {
+        let left = if i < nr { p.removed[i] } else { Cell {} }
+        let right = if i < na { p.added[i] } else { Cell {} }
+        p.doc.rows.push(Row { left, right })
+    }
+    for c in p.removed { p.doc.inline.push(InlineRow { old: c.number, new: 0, cell: c }) }
+    for c in p.added { p.doc.inline.push(InlineRow { old: 0, new: c.number, cell: c }) }
+    p.removed.clear()
+    p.added.clear()
+}
+
+@derive(Copy, Eq, Show)
+pub struct Changed { pub at: u64, pub a_len: u64, pub b_len: u64 }
+
+/// Common prefix/suffix trim → the changed middle of each line, on UTF-8 boundaries. `.None` when the
+/// whole line differs: the line color is enough.
+pub fn changed_ranges(a: [u8], b: [u8]) -> Option<Changed> {
+    let shortest = std.num.min(a.len(), b.len())
+    let at: u64 = 0
+    while at < shortest && a[at] == b[at] { at += 1 }
+    while at > 0 && ((at < a.len() && a[at] & 0xC0 == 0x80) || (at < b.len() && b[at] & 0xC0 == 0x80)) { at -= 1 }
+    let tail: u64 = 0
+    while tail < shortest - at && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    while tail > 0 && a[a.len() - tail] & 0xC0 == 0x80 { tail -= 1 }
+    if at + tail == 0 { return .None }
+    .Some(Changed { at, a_len: a.len() - at - tail, b_len: b.len() - at - tail })
+}
+
+/// "@@ -12,7 +12,9 @@" → (12, 12)
+pub fn hunk_starts(line: [u8]) -> (u64, u64) { (number_after(line, '-'), number_after(line, '+')) }
+
+priv fn number_after(line: [u8], sign: u8) -> u64 {
+    let i = std.bytes.find_byte(line, 0, line.len(), sign) + 1
+    let n: u64 = 0
+    while i < line.len() && line[i] >= '0' && line[i] <= '9' {
+        n = n * 10 + (line[i] - '0').to_u64()
+        i += 1
+    }
+    n
+}
+
+/// Contiguous runs of `kind` as [start, end) row ranges, for the overview ruler.
+@derive(Copy, Eq, Show)
+pub struct Run { pub start: u64, pub end: u64, pub kind: RowKind }
+
+pub fn DiffDoc.runs(d: DiffDoc, inline: bool, kind: RowKind) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let n = if inline { d.inline.len() } else { d.rows.len() }
+    let open = false
+    let start: u64 = 0
+    for i in 0..n {
+        let k = if inline { d.inline[i].cell.kind }
+            else if kind == .Removed { d.rows[i].left.kind }
+            else { d.rows[i].right.kind }
+        if k == kind { if !open { open = true; start = i } }
+        else if open { out.push(Run { start, end: i, kind }); open = false }
+    }
+    if open { out.push(Run { start, end: n, kind }) }
+    out
+}

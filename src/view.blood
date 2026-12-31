@@ -1,0 +1,248 @@
+/// The window: repo sidebar, changes / history panel, tabs and diff. GitHub Dark colors, like `Palette`.
+namespace sightline
+
+pub const SIDE_W: f32 = 250.0
+pub const PANEL_W: f32 = 300.0
+pub const TOP_H: f32 = 40.0
+pub const TAB_H: f32 = 32.0
+pub const ERROR_H: f32 = 44.0
+pub const OVERVIEW_W: f32 = 14.0
+/// The draggable edge right of the repo list and of the panel.
+pub const GRIP: f32 = 8.0
+pub const REPO_TOP: f32 = 48.0
+pub const PANEL_TOP: f32 = 80.0
+
+pub const CANVAS: u32 = 0x0D1117
+pub const SIDEBAR: u32 = 0x010409
+pub const BORDER: u32 = 0x3D444D
+pub const TEXT: u32 = 0xE6EDF3
+pub const MUTED: u32 = 0x9198A1
+pub const ACCENT: u32 = 0x4493F8
+pub const ADDED: u32 = 0x3FB950
+pub const MODIFIED: u32 = 0xD29922
+pub const DELETED: u32 = 0xF85149
+pub const CONFLICT: u32 = 0xDB6D28
+pub const RENAMED: u32 = 0xAB7DF8
+
+pub fn rgb(l: bool, hex: u32) -> ui.Color { ui.Color.from_rgb(if l { light_of(hex) } else { hex }, 1.0) }
+pub fn rgba(l: bool, hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(if l { light_of(hex) } else { hex }, a) }
+
+/// Colors are written as their dark value; this is the light one (Primer pairs, `Palette.swift`).
+pub fn light_of(hex: u32) -> u32 {
+    match hex {
+        0x0D1117 => 0xFFFFFF, 0x010409 => 0xF6F8FA, 0x3D444D => 0xD1D9E0, 0xE6EDF3 => 0x1F2328, 0x9198A1 => 0x59636E
+        0x4493F8 => 0x0969DA, 0x3FB950 => 0x1A7F37, 0xD29922 => 0x9A6700, 0xF85149 => 0xD1242F, 0xDB6D28 => 0xBC4C00
+        0xAB7DF8 => 0x8250DF, 0x161B22 => 0xFFFFFF, 0x238636 => 0x1F883D, 0x2EA043 => 0x4AC26B, 0x388BFD => 0x54AEFF
+        0xFF7B72 => 0xCF222E, 0xA5D6FF => 0x0A3069, 0x79C0FF => 0x0550AE, 0xFFA657 => 0x953800, 0xD2A8FF => 0x8250DF
+        0xFFFFFE => 0x818B98
+        _ => hex
+    }
+}
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+pub fn status_color(code: u8) -> u32 {
+    if code == '?' || code == 'A' { ADDED } else if code == 'D' { DELETED } else if code == 'U' { CONFLICT }
+    else if code == 'R' || code == 'C' { RENAMED } else { MODIFIED }
+}
+
+pub fn text_style(l: bool, mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(l, color)) })
+}
+
+/// The rows of a list that show at `scroll`, and where the first one starts.
+fn visible(heights: Vec<f32>, scroll: f32, view: f32) -> ui.ListAt {
+    let n = heights.len()
+    let total: f32 = 0.0
+    for h in heights { total += h }
+    let y = 0.0 - clamp_scroll(scroll, total, view)
+    let first: u64 = 0
+    while first < n && y + heights[first] <= 0.0 { y += heights[first]; first += 1 }
+    let end = first
+    let bottom = y
+    while end < n && bottom < view { bottom += heights[end]; end += 1 }
+    ui.ListAt { first, end, anchor: first, top: y, sticky: .None, count: n }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let l = a.light
+    let w = v.width()
+    let h = v.height()
+    shortcuts(a, mut v)
+    let root = v.style(ui.Style { bg: .Some(rgb(l, CANVAS)) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.row("cols", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if a.set.sidebar { sidebar(a, l, mut v, h); grip(a, l, mut v, true, h) }
+            if a.set.panel { panel(a, l, mut v, h); grip(a, l, mut v, false, h) }
+            detail(a, l, mut v, std.f32.max(w - (if a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }) - (if a.set.panel { a.set.panel_w + GRIP } else { 0.0 }), 200.0), h)
+        }
+        if a.overlay == .Files || a.overlay == .Branches { picker(a, l, mut v, w, h) }
+        if a.overlay == .Ask { question(a, l, mut v, w, h) }
+        if a.overlay == .Picture { draw_zoom(a, l, mut v, w, h) }
+        if a.overlay == .Prompt { prompt_box(a, l, mut v, w, h) }
+        draw_tip(a, mut v, w, h)
+    }
+}
+
+pub fn shortcuts(a: App, mut v: ui.View<Msg>) {
+    for m in move a.menu_items() {
+        if m.place == "Toolbar" { continue }
+        if menu_key(m.key) is .Some(k) { v.key(k, menu_mods(m.mods), move m.msg) }
+    }
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.key(.Down, ui.Mods { cmd: true }, .NextChange(true))
+    v.key(.Up, ui.Mods { cmd: true }, .NextChange(false))
+    v.key(.Down, ui.Mods {}, .Step(true))
+    v.key(.Up, ui.Mods {}, .Step(false))
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+}
+
+/// One line of text that takes the room left in its row and is cut off at its edge, never wrapped.
+pub fn line(l: bool, mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32) {
+    let h = size * 1.4
+    v.row(key, ui.Box { w: .Fill, h: fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0, 4000.0, h), color: rgb(l, color), font: ui.Font.sized(size, ui.FACE_REGULAR) })
+    }
+}
+
+/// A small text button.
+pub fn chip(l: bool, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM), radius: 5.0, pad: ui.Insets.xy(7.0, 3.0)
+        color: .Some(rgb(l, if on { TEXT } else { MUTED })), bg: .Some(rgba(l, MUTED, if on { 0.25 } else { 0.0 }))
+        hover_bg: .Some(rgba(l, MUTED, 0.2))
+    })
+    v.button_box(key, label, .Hug, .Hug, st, move msg)
+}
+
+pub fn badge(l: bool, mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), radius: 7.0, pad: ui.Insets.xy(5.0, 1.0)
+        color: .Some(rgb(l, color)), bg: .Some(rgba(l, color, 0.16))
+    })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v => v.text("t", text, text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, color)) }
+}
+
+pub fn note(l: bool, mut v: ui.View<Msg>, text: str, w: f32) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(l, MUTED)), pad: ui.Insets.xy(16.0, 28.0) })
+    v.text_box("note", text, fixed(w), .Hug, st)
+}
+
+/// The edge that resizes the column on its left, with a handle in the middle like the Swift app's.
+pub fn grip(a: App, l: bool, mut v: ui.View<Msg>, side: bool, h: f32) {
+    let on = a.sizing == .Some(side) || (a.sizing is .None && a.edge == .Some(side))
+    let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)) })
+    v.col(if side { "grip-side" } else { "grip-panel" }, ui.Box { w: fixed(GRIP), h: .Fill, style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: if on { ui.Rect.new(3.0, 0.0, 2.0, h) } else { ui.Rect.new(3.5, 0.0, 1.0, h) }, fill: rgb(l, if on { ACCENT } else { BORDER }) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, h / 2.0 - 16.0, 4.0, 32.0), fill: rgb(l, if on { ACCENT } else { BORDER }), radius: 2.0 })
+    }
+    // From the pointer's place in the window: the edge moves while it is dragged, so distances from it drift.
+    let from = if !side && a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }
+    v.on_input { move ev => match ev.kind {
+        .Down { button: .Left, .. } => .Send(.Sizing(.Some(side)))
+        .Move => if a.sizing == .Some(side) { .Send(.Widen { side, to: ev.rect.x + ev.x - GRIP / 2.0 - from }) } else if a.sizing is .None && a.edge != .Some(side) { .Send(.Edge(.Some(side))) } else { .Pass }
+        .Leave => if a.edge == .Some(side) { .Send(.Edge(.None)) } else { .Pass }
+        .Up { .. } | .Cancel => .Send(.Sizing(.None))
+        _ => .Pass
+    } }
+}
+
+// MARK: Rows
+
+@inline
+pub fn head_row(l: bool, mut v: ui.View<Msg>, ix: u64, body: |mut ui.View<Msg>| -> ()) {
+    v.row_ix(ix, ui.Box { w: .Fill, h: fixed(HEAD_ROW), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }, body)
+}
+
+/// A clickable list row of exactly `h` points; the highlight is inset by `left` and 6 points on the right.
+@inline
+pub fn item_row(l: bool, mut v: ui.View<Msg>, ix: u64, h: f32, left: f32, on: bool, focused: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        radius: 6.0, bg: .Some(rgba(l, if focused { ACCENT } else { MUTED }, if on { 0.28 } else { 0.0 })), hover_bg: .Some(rgba(l, if on && focused { ACCENT } else { MUTED }, if on { 0.34 } else { 0.10 })), clip_children: true
+    })
+    v.col_ix(ix, ui.Box { w: .Fill, h: fixed(h), pad: ui.Insets { left, top: 1.0, right: 6.0, bottom: 1.0 } }) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(8.0, 0.0), style: st }, body)
+        v.on_click(move msg)
+    }
+}
+
+pub fn heading(l: bool, mut v: ui.View<Msg>, name: str) {
+    v.text_box("t", name, .Fill, .Hug, text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, MUTED))
+}
+
+/// Outlined so an empty field shows on the light theme too.
+pub fn field_style(l: bool, mut v: ui.View<Msg>, text: str, size: f32 = 12.0) -> ui.StyleId {
+    // An empty field shows its hint in this color, so it must not look typed.
+    v.style(ui.Style { bg: .Some(rgb(l, 0x0D1117)), color: .Some(rgb(l, if text.is_empty() { MUTED } else { TEXT })), caret_ink: .Some(rgb(l, TEXT)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 6.0, font: ui.Font.sized(size, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+}
+
+// MARK: Code text
+
+pub fn tone_color(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => 0xFF7B72
+        .StringLit => 0xA5D6FF
+        .Comment => 0x9198A1
+        .Number | .Constant | .Property => 0x79C0FF
+        .Type | .Variable => 0xFFA657
+        .Function => 0xD2A8FF
+        _ => TEXT
+    }
+}
+
+/// Column of byte `at` in a monospaced line; tabs are 4 wide.
+pub fn column_at(t: [u8], from: u64, at: u64, start: u64) -> u64 {
+    let col = start
+    for i in from..at { if t[i] == '\t' { col += 4 } else if t[i] & 0xC0 != 0x80 { col += 1 } }
+    col
+}
+
+pub fn push_tabs_expanded(t: [u8]) -> str {
+    if std.bytes.find_byte_opt(t, '\t') is .None { return text_of(t) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in t { if c == '\t' { out.push_str("    ") } else { out.push_byte(c) } }
+    text_of(out.view_of())
+}
+
+pub fn paint_run(l: bool, mut v: ui.View<Msg>, t: [u8], x: f32, y: f32, right: f32, color: u32, cw: f32) {
+    let most = std.f32.max((right - x) / cw + 1.0, 0.0).to_u64() * 4
+    let n = std.num.min(t.len(), most)
+    while n < t.len() && n > 0 && t[n] & 0xC0 == 0x80 { n -= 1 }
+    if n == 0 { return }
+    let _ = v.paint_text(push_tabs_expanded(t[0..n]), ui.PaintText { at: ui.Rect.new(x, y, 8000.0, ROW), color: rgb(l, color), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+}
+
+/// The name at a display column of a diff line, "" between symbols.
+pub fn cell_word(t: str, col: u64) -> str {
+    let e = Edit.open("", t)
+    match e.word_at(e.at_column(0, col)) { .Some(w) => text_of(e.slice(w.lo(), w.hi())), .None => "" }
+}
+
+pub fn overview(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
+    let content = a.content_height()
+    v.col("overview", ui.Box { w: fixed(OVERVIEW_W), h: fixed(view), style: st }) { mut v =>
+        {
+            for kind in [RowKind.Removed, RowKind.Added] {
+                let inline = a.shows_inline()
+                let x: f32 = if inline || kind == .Removed { 2.0 } else { 7.5 }
+                let color = if kind == .Removed { DELETED } else { ADDED }
+                for r in a.doc.runs(inline, kind) {
+                    let (y, h) = overview_mark(r.start, r.end, content, view)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, if inline { 10.0 } else { 4.5 }, h), fill: rgb(l, color), radius: 1.0 })
+                }
+            }
+        }
+        if content > view {
+            let scale = view / content
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, a.scroll_y * scale, OVERVIEW_W, std.f32.max(view * scale, 12.0)), fill: rgba(l, MUTED, 0.25) })
+        }
+    }
+    v.on_input { move ev =>
+        let ratio = ev.y / std.f32.max(ev.rect.h, 1.0)
+        match ev.kind {
+            .Down { .. } => .Send(.JumpDiff { ratio, view: ev.rect.h })
+            _ => .Pass
+        }
+    }
+}
+

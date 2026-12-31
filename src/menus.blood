@@ -1,0 +1,235 @@
+/// The menu bar, the toolbar and the right-click menus: one table of what they hold, what each item does and its
+/// shortcut. `mac_ui.m` draws them, and `shortcuts` in `view.blood` reads its keys from the same table.
+namespace sightline
+
+pub struct MenuItem {
+    /// "File", "View/Theme" for a submenu, "Toolbar", or "" in a right-click menu.
+    pub place: str
+    /// "" for a line between items; the tooltip on the toolbar.
+    pub title: str
+    /// `c` ⌘, `s` ⇧, `o` ⌥, `t` ⌃. On the toolbar: the View submenu the button opens.
+    pub mods: str = ""
+    /// One character or left/right/up/down/tab/enter. On the toolbar: the symbol's name.
+    pub key: str = ""
+    pub on: bool = false
+    pub msg: Msg = .Poll
+}
+
+/// What was right-clicked, or the button that opens a menu.
+@derive(Copy, Eq)
+pub enum Ctx { Tab(u64), Change(u64), Commit(u64), Tree, Editor, Sort, Editors }
+
+pub const SORTS: [(str, str); 4] = [("folder", "By Folder"), ("recent", "Recent"), ("opened", "Most Opened"), ("changes", "Most Changes")]
+
+priv fn item(place: str, title: str, mods: str, key: str, move msg: Msg, on: bool = false) -> MenuItem {
+    MenuItem { place: place.clone(), title: title.clone(), mods: mods.clone(), key: key.clone(), on, msg: move msg }
+}
+
+priv fn gap(place: str) -> MenuItem { MenuItem { place: place.clone(), title: "" } }
+
+pub fn App.editor_name(a: App) -> str {
+    if a.editors.contains(a.set.editor) { return a.set.editor.clone() }
+    if a.editors.is_empty() { "Editor" } else { a.editors[0].clone() }
+}
+
+pub fn App.menu_items(a: App) -> Vec<MenuItem> {
+    let s = a.set
+    let list: Vec<MenuItem> = [
+        item("File", "New File…", "c", "n", .Prompt(.NewFile))
+        item("File", "New Folder…", "co", "n", .Prompt(.NewFolder))
+        gap("File")
+        item("File", "Go to File…", "c", "p", .Open(.Files))
+        gap("File")
+        item("File", "Open Root Folder…", "c", "o", .ChooseRoot)
+        item("File", "Rescan Repos", "cs", "r", .Rescan)
+        gap("File")
+        item("File", "Save", "c", "s", .Save)
+        gap("File")
+        item("File", "Close File", "c", "w", .CloseActive)
+        item("File", "Close Window", "cs", "w", .Quit)
+        gap("File")
+        item("File", "Next Tab", "co", "right", .CycleTab(true))
+        item("File", "Previous Tab", "co", "left", .CycleTab(false))
+        item("File", "Switch to Next Tab", "t", "tab", .CycleTab(true))
+        item("File", "Close All Tabs", "", "", .CloseAll)
+
+        item("Edit", "Copy Path:Line Reference", "cs", "c", .CopyRef)
+        gap("Edit")
+        item("Edit", "Find…", "c", "f", .Find(.Open(false)))
+        item("Edit", "Find and Replace…", "co", "f", .Find(.Open(true)))
+        item("Edit", "Find Next", "c", "g", .Find(.Step(true)))
+        item("Edit", "Find Previous", "cs", "g", .Find(.Step(false)))
+        item("Edit", "Use Selection for Find", "c", "e", .Find(.FromSelection))
+        gap("Edit")
+        item("Edit", "Go to Line…", "t", "g", .Prompt(.GoLine))
+        gap("Edit")
+        item("Edit", "Toggle Line Comment", "c", "/", .InEditor(.Comment))
+        item("Edit", "Delete Line", "cs", "k", .InEditor(.DeleteLines))
+        item("Edit", "Indent Line", "c", "]", .InEditor(.Indent(false)))
+        item("Edit", "Outdent Line", "c", "[", .InEditor(.Indent(true)))
+        item("Edit", "Select Line", "c", "l", .InEditor(.SelectLine))
+        gap("Edit")
+        item("Edit", "Add Next Occurrence", "c", "d", .InEditor(.AddNext))
+        item("Edit", "Select All Occurrences (⇧⌘L)", "", "", .InEditor(.AllOccurrences))
+        item("Edit", "Add Cursor Above", "co", "up", .InEditor(.AddVertical(false)))
+        item("Edit", "Add Cursor Below", "co", "down", .InEditor(.AddVertical(true)))
+
+        item("View", if s.sidebar { "Hide Repo Sidebar" } else { "Show Repo Sidebar" }, "c", "b", .ToggleSide)
+        item("View", if s.panel { "Hide Changes/Files Panel" } else { "Show Changes/Files Panel" }, "cs", "b", .TogglePanel)
+        item("View", "Find Repo…", "c", "t", .FocusOn(.Filter))
+        item("View", "Show Only Changed Repos", "", "", .ToggleOnlyChanged, s.only_changed)
+    ]
+    for o in SORTS { list.push(item("View/Sort Repos", o.1, "", "", .SetSort(o.0.clone()), s.sort == o.0)) }
+    let more: Vec<MenuItem> = [
+        item("View", "Toggle Markdown Preview", "cs", "v", .TogglePreview)
+        item("View", "Side by Side Diff", "", "", .ToggleInline, !s.inline)
+        item("View", "Vim Mode", "", "", .ToggleVim, s.vim)
+        item("View", "Show Line Blame", "", "", .ToggleBlame, s.blame)
+        gap("View")
+        item("View", "Changes", "c", "1", .ShowPanel(.Changes), a.panel == .Changes)
+        item("View", "Files", "c", "2", .ShowPanel(.Files), a.panel == .Files)
+        item("View", "History", "c", "3", .ShowPanel(.History), a.panel == .History)
+        item("View", "Search All Repos", "cs", "f", .ShowPanel(.Search), a.panel == .Search)
+        gap("View")
+        item("View", "Go Back", "o", "-", .Travel(false))
+        item("View", "Go Forward", "o", "=", .Travel(true))
+        gap("View")
+        item("View", "Refresh All", "c", "r", .RefreshAll)
+        gap("View")
+        item("View", if s.terminal { "Hide Terminal" } else { "Show Terminal" }, "c", "j", .ToggleTerminal)
+        item("View", "Relaunch Terminal", "o", "j", .Term(.Restart))
+        item("View", "Focus Terminal", "t", "`", .FocusOn(.Terminal))
+        gap("View")
+        item("View/Theme", "System", "", "", .SetTheme("system"), s.theme != "light" && s.theme != "dark")
+        item("View/Theme", "Light", "", "", .SetTheme("light"), s.theme == "light")
+        item("View/Theme", "Dark", "", "", .SetTheme("dark"), s.theme == "dark")
+        item("View", "Toggle Theme", "cs", "t", .Theme)
+        item("View/Terminal Colors", "Dark", "", "", .SetTermColors("dark"), s.term_colors != "light" && s.term_colors != "app")
+        item("View/Terminal Colors", "Light", "", "", .SetTermColors("light"), s.term_colors == "light")
+        item("View/Terminal Colors", "Match App Theme", "", "", .SetTermColors("app"), s.term_colors == "app")
+
+        item("Repository", "Fetch", "", "", .Sync(0))
+        item("Repository", "Pull", "cs", "l", .Sync(1))
+        item("Repository", "Push", "co", "p", .Sync(2))
+        gap("Repository")
+        item("Repository", "Commit Staged Changes", "c", "enter", .Commit)
+        item("Repository", "Switch Branch…", "", "", .Open(.Branches))
+        gap("Repository")
+        item("Repository", "Toggle Reviewed", "co", "v", .ToggleReviewed)
+        item("Repository", "Show File History", "cs", "h", .FileHistory(true))
+        gap("Repository")
+        item("Repository", "Open in ${a.editor_name()}", "cs", "e", .OpenExternal)
+    ]
+    for i in move more { list.push(move i) }
+    for e in a.editors { list.push(item("Repository/Preferred Editor", e, "", "", .SetEditor(e.clone()), e == a.editor_name())) }
+    let last: Vec<MenuItem> = [
+        item("Repository", "Reveal in Finder", "co", "r", .Reveal)
+        item("Help", "Sightline on GitHub", "", "", .Website)
+
+        item("Toolbar", "Go to File… (⌘P)", "", "magnifyingglass", .Open(.Files))
+        item("Toolbar", if s.vim { "Vim mode is on. Click to turn it off." } else { "Turn on Vim mode in the editor" }, "", "VIM", .ToggleVim, s.vim)
+        item("Toolbar", "Toggle Terminal (⌘J)", "", if s.terminal { "terminal.fill" } else { "terminal" }, .ToggleTerminal)
+        item("Toolbar", "Theme", "Theme", match s.theme { "light" => "sun.max", "dark" => "moon", _ => "circle.lefthalf.filled" }, .Poll)
+        item("Toolbar", "Refresh all repos (⌘R)", "", "arrow.clockwise", .RefreshAll)
+        item("Toolbar", "Choose root folder (⌘O)", "", "folder", .ChooseRoot)
+    ]
+    for i in move last { list.push(move i) }
+    list
+}
+
+pub fn App.is_folder(a: App, path: str) -> bool {
+    for d in a.tree.dirs { for e in d.entries { if e.dir && path == "${d.path}/${e.name}" { return true } } }
+    false
+}
+
+/// The menu for what was right-clicked; empty when there is nothing to offer.
+pub fn App.context_items(a: App, c: Ctx) -> Vec<MenuItem> {
+    let opens = "Open in ${a.editor_name()}"
+    match c {
+        .Tab(i) => {
+            if i >= a.tabs.paths.len() { return [] }
+            let path = a.tabs.paths[i].clone()
+            let list: Vec<MenuItem> = [
+                item("", "Close", "", "", .CloseTab(i))
+                item("", "Close Others", "", "", .CloseOthers(i))
+                item("", "Close to the Right", "", "", .CloseRight(i))
+                item("", "Close All", "", "", .CloseAll)
+                gap("")
+            ]
+            if a.tabs.preview == path { list.push(item("", "Keep Open", "", "", .KeepOpen(path.clone()))) }
+            list.push(item("", "Copy Relative Path", "", "", .CopyText(a.root_path(path))))
+            list.push(item("", "Reveal in Finder", "", "", .RevealPath(path.clone())))
+            list
+        }
+        .Change(i) => {
+            let .Some(f) = a.file_at(i) else { return [] }
+            let path = "${a.repo_path()}/${f.path}"
+            let list: Vec<MenuItem> = []
+            if f.code != 'D' {
+                list.push(item("", "Open File", "", "", .OpenPath(path.clone())))
+                list.push(item("", opens, "", "", .ExternalPath(path.clone())))
+                list.push(item("", "Reveal in Finder", "", "", .RevealPath(path.clone())))
+                list.push(gap(""))
+            }
+            if f.area == .Staged { list.push(item("", "Unstage", "", "", .UnstageFile(i))) } else {
+                list.push(item("", if f.area == .Conflicted { "Mark Resolved (Stage)" } else { "Stage" }, "", "", .StageFile(i)))
+                if f.area != .Conflicted { list.push(item("", "Discard Changes…", "", "", .AskDiscard(i))) }
+            }
+            list.push(gap(""))
+            list.push(item("", "Copy Relative Path", "", "", .CopyText(a.root_path(path))))
+            if f.area != .Untracked { list.push(item("", "Show File History", "", "", .HistoryOf(f.path.clone()))) }
+            list
+        }
+        .Commit(i) => {
+            if i >= a.commits.len() { return [] }
+            [item("", "Copy Commit Hash", "", "", .CopyText(a.commits[i].sha.clone())), item("", "Copy Subject", "", "", .CopyText(a.commits[i].subject.clone()))]
+        }
+        .Tree => {
+            let list: Vec<MenuItem> = [item("", "New File…", "", "", .Prompt(.NewFile)), item("", "New Folder…", "", "", .Prompt(.NewFolder))]
+            let path = a.tree.focus.clone()
+            if path.is_empty() { return list }
+            let n = a.tree_targets().len()
+            let inside = a.short_path(path)
+            let more: Vec<MenuItem> = [
+                gap("")
+                item("", if a.is_folder(path) { "Show Folder History" } else { "Show File History" }, "", "", .HistoryOf(inside))
+                if a.is_folder(path) { item("", "New File Here…", "", "", .Prompt(.NewFile)) } else { item("", opens, "", "", .ExternalPath(path.clone())) }
+                gap("")
+                item("", "Copy Relative Path", "", "", .CopyText(a.root_path(path)))
+                item("", "Copy Path", "", "", .CopyText(path.clone()))
+                item("", "Reveal in Finder", "", "", .RevealPath(path.clone()))
+                gap("")
+                item("", "Rename…", "", "", .Tree(.Rename))
+                item("", if n > 1 { "Move $n Items to Trash" } else { "Move to Trash" }, "", "", .Tree(.Trash))
+            ]
+            for i in move more { list.push(move i) }
+            list
+        }
+        .Editor => [
+            item("", "Cut", "", "", .Edit(.Cut)), item("", "Copy", "", "", .Edit(.Copy)), item("", "Paste", "", "", .Edit(.Paste)), item("", "Select All", "", "", .Edit(.SelectAll))
+            gap("")
+            item("", "Copy Path:Line Reference", "", "", .CopyRef), item("", "Show File History", "", "", .FileHistory(true)), item("", opens, "", "", .OpenExternal)
+        ]
+        .Editors => { let list: Vec<MenuItem> = [item("", opens, "", "", .OpenExternal), gap("")]; for e in a.editors { list.push(item("", e, "", "", .OpenWith(e.clone()), e == a.editor_name())) }; list }
+        .Sort => { let list = [MenuItem { place: "", title: "Sort Repos", mods: "h" }]; for o in SORTS { list.push(item("", o.1, "", "", .SetSort(o.0.clone()), a.set.sort == o.0)) }; list }
+    }
+}
+
+/// The text `mac_ui.m` reads. An item's id is its place in the list, from `first`.
+pub fn menu_text(list: Vec<MenuItem>, first: u64) -> str {
+    let out = ""
+    for i in 0..list.len() {
+        let m = list[i]
+        out.push("${m.place}\t${first + i}\t${if m.on { "1" } else { "0" }}\t${m.key}\t${m.mods}\t${m.title}\n")
+    }
+    out
+}
+
+pub fn menu_key(name: str) -> Option<ui.KeyIn> {
+    match name {
+        "" => .None, "left" => .Some(.Left), "right" => .Some(.Right), "up" => .Some(.Up), "down" => .Some(.Down), "tab" => .Some(.Tab), "enter" => .Some(.Enter)
+        _ => .Some(.Char { ch: name.byte(0).to_u32() })
+    }
+}
+
+pub fn menu_mods(m: str) -> ui.Mods { ui.Mods { cmd: m.contains("c"), shift: m.contains("s"), opt: m.contains("o"), ctrl: m.contains("t") } }

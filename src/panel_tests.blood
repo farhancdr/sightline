@@ -1,0 +1,214 @@
+/// Editor, tree, search and blame: through the window, and on real repositories.
+namespace sightline
+
+priv fn opened() -> App {
+    let a = App { win_w: 1360.0, win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }, Repo { path: "/w/web", rel: "web" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\0"), prints: [] })
+    a.update(.SelectRepo(0))
+    a.open_at(Loc { path: "/w/api/a.ts" }, false)
+    a.receive(.Raw { path: "/w/api/a.ts", raw: std.bytes.of_str("one\ntwo\nthree\n"), ok: true })
+    a.outbox.clear()
+    a
+}
+
+priv fn draw_once(a: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn did(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { a.update(move m); move c }
+
+priv fn body(a: App) -> str { text_of(a.edits[a.active_ix() ?? 0].text) }
+
+test "editor: a click places the caret, typing edits, ⌘S saves what was typed" {
+    let a = opened()
+    let w = ui.Scene.open<Msg>(512, 1360.0, 860.0)
+    draw_once(a, mut w)
+    // Second line: tab bar 32, header 40, inset 4, one 18 pt row.
+    let x = SIDE_W + PANEL_W + GRIP * 2.0 + gutter_width(4) + 8.0
+    w.input_with(mut a, .Down { x, y: TOP_H + TAB_H + DIFF_INSET + ROW * 1.5 }, draw, did)
+    w.input_with(mut a, .Up { x, y: TOP_H + TAB_H + DIFF_INSET + ROW * 1.5 }, draw, did)
+    assert a.edits[0].main().caret == 4
+    w.input_with(mut a, .Commit { text: "x" }, draw, did)
+    assert body(a) == "one\nxtwo\nthree\n"
+    assert a.is_dirty("/w/api/a.ts")
+    w.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, draw, did)
+    let saved = false
+    for j in a.outbox { if j is .Save { text, .. } { saved = text_of(text) == "one\nxtwo\nthree\n" } }
+    assert saved
+    a.receive(.Saved { path: "/w/api/a.ts", text: std.bytes.of_str("one\nxtwo\nthree\n"), close: false, error: "" })
+    assert !a.is_dirty("/w/api/a.ts")
+}
+
+test "editor: arrows move the caret instead of the selected change" {
+    let a = opened()
+    let w = ui.Scene.open<Msg>(512, 1360.0, 860.0)
+    draw_once(a, mut w)
+    let x = SIDE_W + PANEL_W + GRIP * 2.0 + gutter_width(4) + 8.0
+    w.input_with(mut a, .Down { x, y: TOP_H + TAB_H + DIFF_INSET + 2.0 }, draw, did)
+    w.input_with(mut a, .Up { x, y: TOP_H + TAB_H + DIFF_INSET + 2.0 }, draw, did)
+    w.input_with(mut a, .Key { key: .Down }, draw, did)
+    w.input_with(mut a, .Key { key: .Right }, draw, did)
+    assert a.edits[0].main().caret == 5
+}
+
+test "closing a tab with unsaved edits asks; saving then closes it" {
+    let a = opened()
+    a.update(.Edit(.Type("z")))
+    a.update(.CloseActive)
+    assert a.overlay == .Ask && a.tabs.paths.len() == 1
+    a.update(.Confirm)
+    a.receive(.Saved { path: "/w/api/a.ts", text: a.edits[0].text.clone(), close: true, error: "" })
+    assert a.tabs.paths.is_empty() && a.edits.is_empty()
+}
+
+test "a failed save keeps the edits and shows why" {
+    let a = opened()
+    a.update(.Edit(.Type("z")))
+    a.update(.Save)
+    a.receive(.Saved { path: "/w/api/a.ts", text: [], close: true, error: "disk full" })
+    assert a.tabs.paths.len() == 1 && a.is_dirty("/w/api/a.ts") && a.error == "disk full"
+}
+
+test "a file changed on disk reloads only without unsaved edits" {
+    let a = opened()
+    a.receive(.Raw { path: "/w/api/a.ts", raw: std.bytes.of_str("new\n"), ok: true })
+    assert body(a) == "new\n"
+    a.update(.Edit(.Type("mine ")))
+    a.receive(.Raw { path: "/w/api/a.ts", raw: std.bytes.of_str("theirs\n"), ok: true })
+    assert body(a) == "mine new\n"
+}
+
+test "tree: a click opens a file, a second level appears when its folder is read" {
+    let a = opened()
+    a.update(.ShowPanel(.Files))
+    a.receive(.Dir { path: "/w/api", entries: [Entry { name: "src", dir: true }, Entry { name: "b.ts", dir: false }] })
+    let w = ui.Scene.open<Msg>(512, 1360.0, 860.0)
+    draw_once(a, mut w)
+    w.input_with(mut a, .Down { x: SIDE_W + GRIP + 70.0, y: PANEL_TOP + TREE_TOP + 10.0 }, draw, did)
+    w.input_with(mut a, .Up { x: SIDE_W + GRIP + 70.0, y: PANEL_TOP + TREE_TOP + 10.0 }, draw, did)
+    a.receive(.Dir { path: "/w/api/src", entries: [Entry { name: "c.ts", dir: false }] })
+    assert a.tree.rows().len() == 3
+    draw_once(a, mut w)
+    w.input_with(mut a, .Down { x: SIDE_W + GRIP + 70.0, y: PANEL_TOP + TREE_TOP + TREE_ROW * 2.5 }, draw, did)
+    w.input_with(mut a, .Up { x: SIDE_W + GRIP + 70.0, y: PANEL_TOP + TREE_TOP + TREE_ROW * 2.5 }, draw, did)
+    assert a.tabs.active == "/w/api/b.ts"
+}
+
+test "overview: a click jumps to that part of the diff" {
+    let a = App { win_w: 1360.0, win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 .M N... 1 1 1 a b a.ts\0"), prints: ["1"] })
+    a.update(.SelectRepo(0))
+    let raw = "@@ -0,0 +1,1000 @@\n"
+    for i in 0..1000u64 { raw.push("+l$i\n") }
+    a.receive(.Doc { ticket: a.ticket, doc: build_diff(raw, 9999), colors: Colors {} })
+    let w = ui.Scene.open<Msg>(512, 1360.0, 860.0)
+    draw_once(a, mut w)
+    let view = 860.0 - TOP_H
+    w.input_with(mut a, .Down { x: 1354.0, y: TOP_H + view / 2.0 }, draw, did)
+    let middle = (a.scroll_y + view / 2.0) / (1000.0 * ROW)
+    assert std.f32.abs(middle - 0.5) < 0.02
+}
+
+test "review marks go stale when the file changes again" {
+    let a = opened()
+    let s = parse_status("# branch.head main\01 .M N... 1 1 1 a b a.ts\0")
+    a.receive(.Status { repo: 0, status: s.clone(), prints: ["10 5"] })
+    a.update(.SelectFile(0))
+    a.update(.ToggleReviewed)
+    assert a.reviewed_count() == 1
+    a.receive(.Status { repo: 0, status: s, prints: ["11 5"] })
+    assert a.reviewed_count() == 0
+}
+
+test "⇧⌘C copies the picked lines as a reference" {
+    let a = opened()
+    a.update(.Edit(.Click { line: 1, col: 0, clicks: 1, extend: false, add: false }))
+    a.update(.CopyRef)
+    assert a.clip == .Some("api/a.ts:2")
+}
+
+priv fn repo_at(dir: str) needs { std.sys.Process, std.sys.Fs } fails { GitError, std.sys.IoError } {
+    let _ = git(dir, ["init", "-q", "-b", "main"])?
+    let _ = git(dir, ["config", "user.email", "t@example.com"])?
+    let _ = git(dir, ["config", "user.name", "T"])?
+    std.sys.Fs.make_dir_all("$dir/src/deep")?
+    std.sys.Fs.write_atomic("$dir/.gitignore", "dist/\nkept/\n")?
+    std.sys.Fs.write_atomic("$dir/src/a.ts", "alpha()\nbeta alpha\n")?
+    std.sys.Fs.write_atomic("$dir/src/deep/b.md", "Alphabet\n")?
+    std.sys.Fs.make_dir_all("$dir/kept")?
+    std.sys.Fs.write_atomic("$dir/kept/c.ts", "alpha kept\n")?
+    let _ = git(dir, ["add", "-f", "."])?
+    commit(dir, "first")?
+}
+
+test "search: options, globs, untracked files and tracked files inside ignored folders" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        repo_at(dir)?
+        std.sys.Fs.write_atomic("$dir/new.ts", "say alpha\n")?
+        std.sys.Fs.make_dir_all("$dir/dist")?
+        std.sys.Fs.write_atomic("$dir/dist/x.ts", "alpha\n")?
+        assert count(dir, SearchSpec { text: "alpha" }) == (4, 5)
+        assert count(dir, SearchSpec { text: "alpha", case: true }) == (3, 4)
+        assert count(dir, SearchSpec { text: "alpha", word: true }) == (3, 4)
+        assert count(dir, SearchSpec { text: "alpha", include: "*.md" }) == (1, 1)
+        assert count(dir, SearchSpec { text: "alpha", exclude: "src" }) == (2, 2)
+        assert count(dir, SearchSpec { text: "^beta", regex: true }) == (1, 1)
+        assert count(dir, SearchSpec { text: "a(" }) == (1, 1)
+        let bad = search_all(1, SearchSpec { text: "(", regex: true }, [0], [dir.clone()])
+        assert bad is .Found { error, .. } && !error.is_empty()
+    }
+}
+
+priv fn count(dir: str, s: SearchSpec) -> (u64, u64) needs { std.sys.Process, std.tasks.Tasks } {
+    match search_all(1, s, [0], [dir.clone()]) { .Found { files, total, .. } => (files.len(), total), _ => (99, 99) }
+}
+
+test "blame follows unsaved edits; new lines have no commit" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        repo_at(dir)?
+        let b = blame_of(dir, "$dir/src/a.ts", std.bytes.of_str("new\nalpha()\nbeta alpha\n"), 3, "$dir/tmp/buffer")
+        assert b.lines.len() == 3 && b.rev == 3
+        assert b.commits[b.lines[1]].summary == "first" && b.commits[b.lines[1]].mine
+        assert b.lines[1] == b.lines[2] && b.lines[0] != b.lines[1]
+        assert b.commits[b.lines[0]].sha.starts_with("0000000")
+        assert !std.sys.Fs.exists("$dir/tmp/buffer")?
+        // The file itself was never touched.
+        assert std.sys.Fs.read_text("$dir/src/a.ts")? == "alpha()\nbeta alpha\n"
+    }
+}
+
+test "files: listing marks ignored, moves never overwrite, saving keeps permissions" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        repo_at(dir)?
+        std.sys.Fs.make_dir_all("$dir/dist")?
+        std.sys.Fs.write_atomic("$dir/dist/x", "")?
+        let list = list_dir(dir, dir, ignored_paths(dir))
+        assert list[0].dir && list[0].name == "dist" && list[0].ignored
+        for e in list { assert e.name != ".git" }
+        assert move_files([("$dir/src/a.ts", "$dir/kept/c.ts")]) is .Moved { error, pairs } && !error.is_empty() && pairs.is_empty()
+        assert std.sys.Fs.read_text("$dir/kept/c.ts")? == "alpha kept\n"
+        assert move_files([("$dir/src/a.ts", "$dir/src/z.ts")]) is .Moved { error, .. } && error.is_empty()
+        assert std.sys.Fs.exists("$dir/src/z.ts")?
+        let before = std.sys.Fs.stat("$dir/src/z.ts")?.mode
+        save_file("$dir/src/z.ts", "saved\n")?
+        assert std.sys.Fs.read_text("$dir/src/z.ts")? == "saved\n" && std.sys.Fs.stat("$dir/src/z.ts")?.mode == before
+        assert create_item("$dir/src/z.ts", false) is .Created { error, .. } && !error.is_empty()
+        assert create_item("$dir/deep/er/n.ts", false) is .Created { error, .. } && error.is_empty()
+        // Others can read it, as if any other tool had made it.
+        assert std.sys.Fs.stat("$dir/deep/er/n.ts")?.mode & 0o44 == 0o44
+    }
+}

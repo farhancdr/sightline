@@ -1,0 +1,155 @@
+/// The commit message box: several lines, wrapped, on the same text core as the editor.
+namespace sightline
+
+pub const NOTE_ROW: f32 = 16.0
+pub const NOTE_PAD: f32 = 5.0
+
+/// The message as it is drawn: byte ranges of its lines, wrapped at `cols` characters.
+pub fn note_rows(e: Edit, cols: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for n in 0..e.lines.len() {
+        let from = e.lines[n]
+        let end = e.line_end(n)
+        while e.column(end) - e.column(from) > cols {
+            let stop = e.at_column(n, e.column(from) + cols)
+            // After the last space that fits, else in the middle of the word.
+            let cut = stop
+            while cut > from && e.text[cut - 1] != ' ' { cut -= 1 }
+            if cut == from { cut = stop }
+            if cut <= from { break }
+            out.push((from, cut))
+            from = cut
+        }
+        out.push((from, end))
+    }
+    out
+}
+
+pub fn App.note_cols(a: App) -> u64 { std.f32.max((a.set.panel_w - 20.0 - 18.0) / CODE_W, 8.0).to_u64() }
+
+/// Grows with the message: 2–8 lines.
+pub fn App.note_h(a: App) -> f32 {
+    let n = note_rows(a.note, a.note_cols()).len()
+    std.num.min(std.num.max(n, 2), 8).to_f32() * NOTE_ROW + NOTE_PAD * 2.0
+}
+
+pub fn App.commit_box(a: App) -> f32 { a.note_h() + 28.0 + 6.0 + 18.0 }
+
+/// The drawn row a byte is on. At a wrap the caret goes to the start of the next row.
+priv fn row_of(rows: Vec<(u64, u64)>, p: u64) -> u64 {
+    let at: u64 = 0
+    for i in 0..rows.len() { if rows[i].0 <= p { at = i } }
+    at
+}
+
+pub fn App.set_message(mut a: App, text: str) {
+    a.message = text.clone()
+    a.note = Edit.open("", text)
+    let n = a.note.len()
+    a.note.select(Sel.at(n))
+}
+
+pub fn App.note_cmd(mut a: App, move c: EditCmd) {
+    let rows = note_rows(a.note, a.note_cols())
+    let follow = true
+    match move c {
+        .Go { m, extend } => {
+            let up = m is .Up
+            if up || m is .Down {
+                let s = a.note.main()
+                let at = row_of(rows, s.caret)
+                let col = a.note.column(s.caret) - a.note.column(rows[at].0)
+                let to = if up { if at == 0 { 0 } else { note_at(a.note, rows, at - 1, col) } } else if at + 1 >= rows.len() { a.note.len() } else { note_at(a.note, rows, at + 1, col) }
+                a.note.select(if extend { Sel { anchor: s.anchor, caret: to } } else { Sel.at(to) })
+            } else { a.note.move_by(m, extend) }
+        }
+        .Type(t) => a.note.insert(t, true)
+        .Newline => a.note.insert("\n", true)
+        .Erase { what, forward } => a.note.erase(what, forward)
+        .Undo => { let _ = a.note.undo_step() }
+        .Redo => { let _ = a.note.redo_step() }
+        .Cut => a.clip = .Some(a.note.cut())
+        .Copy => { a.clip = .Some(a.note.copied()); follow = false }
+        .Paste => { a.want_paste = true; a.note_paste = true }
+        .SelectAll => { let n = a.note.len(); a.note.select(Sel { anchor: 0, caret: n }); follow = false }
+        .Click { line, col, clicks, extend, .. } => {
+            let p = note_at(a.note, rows, line, col)
+            a.note_press = true
+            if extend { let s = a.note.main(); a.note.select(Sel { anchor: s.anchor, caret: p }) }
+            else if clicks == 2 { a.note.select(a.note.word_at(p) ?? Sel.at(p)) }
+            else if clicks >= 3 { a.note.select(Sel.at(p)); a.note.select_line() }
+            else { a.note.select(Sel.at(p)) }
+            follow = false
+        }
+        .Drag { line, col, .. } => { let s = a.note.main(); a.note.select(Sel { anchor: s.anchor, caret: note_at(a.note, rows, line, col) }) }
+        .Scroll { dy, .. } => { a.note.scroll_y = clamp_scroll(a.note.scroll_y + dy, rows.len().to_f32() * NOTE_ROW, a.note_h() - NOTE_PAD * 2.0); return }
+        _ => return
+    }
+    a.message = text_of(a.note.text)
+    if follow {
+        let now = note_rows(a.note, a.note_cols())
+        let y = row_of(now, a.note.main().caret).to_f32() * NOTE_ROW
+        let view = a.note_h() - NOTE_PAD * 2.0
+        let top = a.note.scroll_y
+        a.note.scroll_y = clamp_scroll(if y < top { y } else if y + NOTE_ROW > top + view { y + NOTE_ROW - view } else { top }, now.len().to_f32() * NOTE_ROW, view)
+    }
+}
+
+/// The byte at a drawn row and column.
+priv fn note_at(e: Edit, rows: Vec<(u64, u64)>, row: u64, col: u64) -> u64 {
+    let r = rows[std.num.min(row, rows.len() - 1)]
+    std.num.min(e.at_column(e.line_of(r.0), e.column(r.0) + col), r.1)
+}
+
+pub fn note_box(a: App, l: bool, mut v: ui.View<Msg>, hint: str) {
+    let h = a.note_h()
+    let w = a.set.panel_w - 20.0
+    let e = a.note
+    let rows = note_rows(e, a.note_cols())
+    let font = ui.Font.sized(12.0, ui.FACE_MONO)
+    let cw = v.measure_text("0000000000", font) / 10.0
+    let y0 = NOTE_PAD - e.scroll_y
+    let st = v.style(ui.Style { bg: .Some(rgb(l, CANVAS)), radius: 6.0, border_w: if a.note_on { 1.5 } else { 1.0 }, border: .Some(rgb(l, if a.note_on { ACCENT } else { BORDER })), clip_children: true })
+    v.col("message", ui.Box { w: fixed(w), h: fixed(h), style: st }) { mut v =>
+        if e.len() == 0 {
+            let small = ui.Font.sized(12.5, ui.FACE_REGULAR)
+            let text = cut(mut v, hint, small, w - 18.0, true)
+            let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(8.0, NOTE_PAD, 2000.0, NOTE_ROW), color: rgb(l, MUTED), font: small })
+        }
+        let s = e.main()
+        for i in 0..rows.len() {
+            let y = y0 + i.to_f32() * NOTE_ROW
+            if y < 0.0 - NOTE_ROW || y > h { continue }
+            let (from, end) = rows[i]
+            let base = e.column(from)
+            if !s.is_empty() && s.hi() > from && s.lo() <= end {
+                let x1 = (e.column(std.num.max(s.lo(), from)) - base).to_f32() * cw
+                // A selected line break shows as half a character.
+                let x2 = if s.hi() > end { (e.column(end) - base).to_f32() * cw + cw / 2.0 } else { (e.column(s.hi()) - base).to_f32() * cw }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(8.0 + x1, y, x2 - x1, NOTE_ROW), fill: rgba(l, ACCENT, 0.32) })
+            }
+            let _ = v.paint_text(push_tabs_expanded(e.slice(from, end)), ui.PaintText { at: ui.Rect.new(8.0, y, 4000.0, NOTE_ROW), color: rgb(l, TEXT), font })
+        }
+        if a.note_on {
+            let at = row_of(rows, s.caret)
+            let x = 8.0 + (e.column(s.caret) - e.column(rows[at].0)).to_f32() * cw
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 0.5, y0 + at.to_f32() * NOTE_ROW + 1.0, 1.5, NOTE_ROW - 2.0), fill: rgb(l, ACCENT) })
+        }
+        v.describe_label("Commit message")
+    }
+    v.on_input { move ev =>
+        let row = std.f32.max((ev.y - y0) / NOTE_ROW, 0.0).to_u64()
+        let col = std.f32.max((ev.x - 8.0) / cw + 0.5, 0.0).to_u64()
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(.Note(.Scroll { dx: 0.0, dy }))
+            .Down { button: .Left, clicks } => .Send(.Note(.Click { line: row, col, clicks: clicks.to_u64(), extend: ev.mods.shift, add: false }))
+            .Move => if a.note_press { .Send(.Note(.Drag { line: row, col, box: false })) } else { .Pass }
+            .Up { .. } | .Cancel => if a.note_press { .Send(.NoteUp) } else { .Pass }
+            .Text { text } => .Send(.Note(.Type(text.clone())))
+            .Focus => .Send(.NoteOn(true))
+            .Blur => .Send(.NoteOn(false))
+            .Key { key, .. } => if key is .Escape || key is .Tab { .Pass } else { match edit_key(key, ev.mods, .None) { .Some(c) => .Send(.Note(move c)), .None => .Pass } }
+            _ => .Pass
+        }
+    }
+}

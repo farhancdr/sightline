@@ -1,0 +1,3 @@
+# The first version and bundled code don't count towards the repo's languages.
+swift/** linguist-vendored
+Resources/Vendor/** linguist-vendored

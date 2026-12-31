@@ -1,0 +1,121 @@
+/// Shared value types (port of `Git/Models.swift`).
+namespace sightline
+
+/// A git working tree. `rel` is its path under the chosen root ("" for the root itself).
+pub struct Repo {
+    pub path: str
+    pub rel: str
+}
+
+/// Top-level folder under the root, used for sidebar sections.
+pub fn Repo.group(r: Repo) -> str {
+    match std.bytes.find_byte_opt(r.rel, '/') {
+        .Some(at) => r.rel[0..at].clone()
+        .None => ""
+    }
+}
+
+/// Path inside its group, or the folder name.
+pub fn Repo.name(r: Repo) -> str {
+    if r.rel.is_empty() { return base_name(r.path) }
+    match std.bytes.find_byte_opt(r.rel, '/') {
+        .Some(at) => r.rel[at + 1..r.rel.len()].clone()
+        .None => r.rel.clone()
+    }
+}
+
+pub fn base_name(path: str) -> str {
+    match std.bytes.rfind_byte(path, '/') {
+        .Some(at) => path[at + 1..path.len()].clone()
+        .None => path.clone()
+    }
+}
+
+/// The folder part with its trailing slash, or "".
+pub fn dir_name(path: str) -> str {
+    match std.bytes.rfind_byte(path, '/') {
+        .Some(at) => path[0..at + 1].clone()
+        .None => ""
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Area { Conflicted, Staged, Unstaged, Untracked }
+
+pub struct FileChange {
+    pub path: str
+    pub original: str = ""
+    pub area: Area
+    /// Porcelain status letter: M A D R C T U ?
+    pub code: u8
+    pub index_hash: str = ""
+}
+
+pub struct Status {
+    /// "" when HEAD is detached.
+    pub branch: str = ""
+    pub oid: str = ""
+    pub upstream: str = ""
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub files: Vec<FileChange> = []
+}
+
+pub fn Status.head_label(s: Status) -> str {
+    if !s.branch.is_empty() { return s.branch.clone() }
+    if s.oid.is_empty() { return "no commits" }
+    let n = std.num.min(s.oid.len(), 7)
+    "detached @ ${s.oid[0..n]}"
+}
+
+/// Distinct paths with any change (a file can be both staged and unstaged).
+pub fn Status.changed_count(s: Status) -> u64 {
+    let seen: Set<str> = Set.new()
+    for f in s.files { let _ = seen.insert(f.path.clone()) }
+    seen.len()
+}
+
+/// Indexes into `files` for one section of the Changes tab, sorted by path. Untracked files sit
+/// in `Unstaged` next to modified ones, like VS Code.
+pub fn Status.section(s: Status, area: Area) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.files.len() {
+        let a = s.files[i].area
+        if a == area || (area == .Unstaged && a == .Untracked) { out.push(i) }
+    }
+    out.sort_by { x, y => natural_cmp(s.files[x].path, s.files[y].path) }
+    out
+}
+
+/// Finder-like order: case-insensitive, digit runs by value.
+pub fn natural_cmp(a: str, b: str) -> Ordering {
+    let x: [u8] = a
+    let y: [u8] = b
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        if is_digit(x[i]) && is_digit(y[j]) {
+            while i < x.len() && x[i] == '0' { i += 1 }
+            while j < y.len() && y[j] == '0' { j += 1 }
+            let si = i
+            let sj = j
+            while i < x.len() && is_digit(x[i]) { i += 1 }
+            while j < y.len() && is_digit(y[j]) { j += 1 }
+            if i - si != j - sj { return if i - si < j - sj { .Less } else { .Greater } }
+            for k in 0..i - si {
+                if x[si + k] != y[sj + k] { return if x[si + k] < y[sj + k] { .Less } else { .Greater } }
+            }
+        } else {
+            let p = std.text.ascii_lower(x[i])
+            let q = std.text.ascii_lower(y[j])
+            if p != q { return if p < q { .Less } else { .Greater } }
+            i += 1
+            j += 1
+        }
+    }
+    let left = x.len() - i
+    let right = y.len() - j
+    if left == right { .Equal } else if left < right { .Less } else { .Greater }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }

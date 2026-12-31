@@ -1,0 +1,178 @@
+/// What shows under the pointer, picking text in a diff, and how the panels pick the view on the right.
+namespace sightline
+
+priv fn changed() -> App {
+    let a = App { win_w: 1360.0, win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }, Repo { path: "/w/web", rel: "web" }]))
+    let z = "0000000"
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\0"), prints: [] })
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 .M N... 100644 100644 100644 $z $z src/a.ts\01 .M N... 100644 100644 100644 $z $z src/b.ts\0"), prints: ["1", "2"] })
+    a.update(.SelectRepo(0))
+    a
+}
+
+priv fn made(sha: str, subject: str) -> Commit { Commit { sha: sha.clone(), short: sha.clone(), subject: subject.clone(), author: "Mira", email: "", time: 0, parents: [], refs: "" } }
+
+priv fn branch(name: str, current: bool, remote: bool) -> Branch { Branch { name: name.clone(), current, remote, date: "" } }
+
+priv fn paint(a: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn told(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { a.update(move m); move c }
+
+priv fn move_to(mut a: App, mut w: ui.Scene<Msg>, x: f32, y: f32) { w.input_with(mut a, .Move { x, y }, draw, told); paint(a, mut w) }
+
+priv fn press(mut a: App, mut w: ui.Scene<Msg>, x: f32, y: f32) {
+    w.input_with(mut a, .Down { x, y }, draw, told)
+    w.input_with(mut a, .Up { x, y }, draw, told)
+    paint(a, mut w)
+}
+
+priv fn with_diff() -> App {
+    let a = changed()
+    let text = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,4 @@\n one\n-two\n+TWO\n+new\n three\n"
+    a.receive(.Doc { ticket: a.ticket, doc: build_diff(std.bytes.of_str(text), DEFAULT_ROW_LIMIT), colors: Colors {} })
+    a
+}
+
+/// The x of the last button in a change row: the panel's right side, before the status letter.
+priv fn stage_x() -> f32 { SIDE_W + GRIP + PANEL_W - 6.0 - 8.0 - 12.0 - 5.0 - 10.0 }
+
+priv fn row_y(a: App, row: u64) -> f32 { PANEL_TOP + a.commit_box() + HEAD_ROW + (row.to_f32() - 1.0) * FILE_ROW + FILE_ROW / 2.0 }
+
+test "changes: a row's buttons show under the pointer only, and work" {
+    let a = changed()
+    let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+    paint(a, mut w)
+    a.outbox.clear()
+    // Without the pointer there: a press on that place selects the row, it can't stage.
+    assert a.hover == .None
+    move_to(mut a, mut w, stage_x(), row_y(a, 2))
+    assert a.hover == .Row(2)
+    move_to(mut a, mut w, stage_x() + 1.0, row_y(a, 2))
+    assert a.hover == .Row(2) && a.tip.text == "Stage Changes"
+    press(mut a, mut w, stage_x(), row_y(a, 2))
+    let staged = false
+    for j in a.outbox { if j is .Act { act: .Stage { .. }, .. } { staged = true } }
+    assert staged
+    // Elsewhere in the window nothing is under the pointer.
+    move_to(mut a, mut w, 900.0, 400.0)
+    assert a.hover != .Row(2)
+}
+
+test "tooltips wait, show, and go away with the pointer" {
+    let a = changed()
+    let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+    paint(a, mut w)
+    a.update(.Tip { text: "Stage all", x: 10.0, y: 10.0 })
+    assert !a.tip.shown
+    a.update(.ShowTip)
+    assert a.tip.shown
+    a.update(.Tip { text: "", x: 0.0, y: 0.0 })
+    assert !a.tip.shown && a.tip.text.is_empty()
+}
+
+test "diff: picked text leaves out empty rows, and a gutter press copies path:line" {
+    let a = with_diff()
+    a.update(.Diff(.Down { side: 1, row: 0, col: 0, clicks: 1, extend: false }))
+    a.update(.Diff(.Drag { row: 3, col: 5 }))
+    a.update(.Diff(.Up))
+    assert a.picked_text() == "one\ntwo\nthree"
+    a.update(.Diff(.Copy))
+    assert a.clip == .Some("one\ntwo\nthree")
+    a.update(.Diff(.Down { side: 2, row: 1, col: 1, clicks: 2, extend: false }))
+    assert a.picked_text() == "TWO"
+    a.update(.Diff(.CopyLine { side: 2, row: 2 }))
+    assert a.clip == .Some("api/src/a.ts:3")
+    assert a.copied == .Line { side: 2, row: 2 }
+}
+
+test "diff: a real press and drag picks text, the middle line resizes" {
+    let a = with_diff()
+    let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+    paint(a, mut w)
+    let left = SIDE_W + PANEL_W + GRIP * 2.0
+    let y = TOP_H + DIFF_INSET + ROW * 0.5
+    let x = left + 3.0 * 7.2 + 36.0 + 9.0
+    w.input_with(mut a, .Down { x, y }, draw, told)
+    w.input_with(mut a, .Move { x: x + 200.0, y: y + ROW }, draw, told)
+    w.input_with(mut a, .Up { x: x + 200.0, y: y + ROW }, draw, told)
+    assert a.picked_text() == "one\ntwo"
+    paint(a, mut w)
+    let half = (1360.0 - left - OVERVIEW_W) / 2.0
+    w.input_with(mut a, .Down { x: left + half, y: 400.0 }, draw, told)
+    assert a.dividing
+    w.input_with(mut a, .Move { x: left + half - 100.0, y: 400.0 }, draw, told)
+    w.input_with(mut a, .Up { x: left + half - 100.0, y: 400.0 }, draw, told)
+    assert !a.dividing && a.set.split < 0.42 && a.set.split > 0.3
+}
+
+test "panels: Changes brings its diff back, Files the file that was open" {
+    let a = changed()
+    a.update(.SelectFile(1))
+    assert a.front() == .Diff && a.sel_path == "src/b.ts"
+    a.open_in_files(Loc { path: "/w/api/src/a.ts", line: 0 }, false)
+    assert a.front() == .File && a.panel == .Files
+    a.receive(.Raw { path: "/w/api/src/a.ts", raw: std.bytes.of_str("one\n"), ok: true })
+    a.update(.ShowPanel(.Changes))
+    assert a.front() == .Diff && a.sel_path == "src/b.ts" && a.tabs.paths.len() == 1
+    a.update(.ShowPanel(.Files))
+    assert a.front() == .File && a.tabs.active == "/w/api/src/a.ts"
+    a.update(.TabDiff(true))
+    assert a.front() == .Diff && a.sel_path == "src/a.ts" && a.active_ix() is .None
+    a.update(.TabDiff(false))
+    assert a.front() == .File && a.active_ix() is .Some(_)
+}
+
+test "⌘W closes the shown diff once no tab is left, and a refresh leaves it closed" {
+    let a = with_diff()
+    a.update(.CloseActive)
+    assert a.doc_title.is_empty() && a.closed
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 .M N... 100644 100644 100644 0 0 src/a.ts\0"), prints: ["1"] })
+    assert a.doc_title.is_empty()
+    a.update(.SelectFile(0))
+    assert a.doc_title == "src/a.ts"
+}
+
+test "staging the shown file keeps showing it" {
+    let a = with_diff()
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 M. N... 100644 100644 100644 0 1 src/a.ts\0"), prints: ["1"] })
+    assert a.sel_path == "src/a.ts" && a.sel_area == .Staged
+}
+
+test "history: the newest commit and its first file open by themselves" {
+    let a = changed()
+    a.update(.ShowPanel(.History))
+    assert a.front() == .Commit && a.log_loading
+    let c = made("aaaa", "First")
+    a.receive(.Log { repo: 0, skip: 0, of: "", commits: [c.clone(), made("bbbb", "Second")], unpushed: [] })
+    assert a.commit == .Some(0)
+    a.receive(.Files { sha: "aaaa", files: [CommitFile { code: 'M', path: "x.ts" }, CommitFile { code: 'M', path: "y.ts" }], body: "First\n\nMore." })
+    assert a.commit_file == .Some(0) && a.diff_path() == "x.ts"
+    a.update(.Step(true))
+    assert a.commit == .Some(1)
+    // A late answer for the commit left behind changes nothing.
+    a.receive(.Files { sha: "aaaa", files: [CommitFile { code: 'M', path: "x.ts" }], body: "" })
+    assert a.commit_files.is_empty()
+}
+
+test "⌘P lists recently opened files until something is typed" {
+    let a = changed()
+    a.open_in_files(Loc { path: "/w/api/src/a.ts", line: 0 }, false)
+    a.open_in_files(Loc { path: "/w/api/src/b.ts", line: 0 }, false)
+    a.update(.Open(.Files))
+    assert a.picks() == ["api/src/b.ts", "api/src/a.ts"]
+    a.update(.AcceptAt(1))
+    assert a.tabs.active == "/w/api/src/a.ts" && a.overlay == .None
+}
+
+test "branches: local ones first, the current one is not preselected" {
+    let a = changed()
+    a.update(.Open(.Branches))
+    assert a.branches_loading
+    a.receive(.Branches([branch("origin/x", false, true), branch("main", true, false), branch("dev", false, false)]))
+    assert !a.branches_loading && a.branch_rows() == [1, 2, 0] && a.pick == 1
+}

@@ -1,0 +1,87 @@
+/// Parser for `git status --porcelain=v2 --branch -z` (port of `StatusParser`).
+namespace sightline
+
+pub fn parse_status(out: [u8]) -> Status {
+    let st = Status {}
+    let at: u64 = 0
+    while at < out.len() {
+        let end = std.bytes.find_byte(out, at, out.len(), 0)
+        let e = out[at..end]
+        at = end + 1
+        if e.len() == 0 { continue }
+        match e[0] {
+            '#' => status_header(e, mut st)
+            '1' => {
+                // 1 XY sub mH mI mW hH hI path
+                let p = field_at(e, 8)
+                if p < e.len() { add_tracked(e, text_of(e[p..e.len()]), "", mut st) }
+            }
+            '2' => {
+                // Rename/copy: the original path is the next NUL-separated field.
+                let p = field_at(e, 9)
+                let from = std.num.min(at, out.len())
+                let stop = std.bytes.find_byte(out, from, out.len(), 0)
+                let original = text_of(out[from..stop])
+                at = stop + 1
+                if p < e.len() { add_tracked(e, text_of(e[p..e.len()]), original, mut st) }
+            }
+            'u' => {
+                let p = field_at(e, 10)
+                if p < e.len() {
+                    st.files.push(FileChange { path: text_of(e[p..e.len()]), area: .Conflicted, code: 'U' })
+                }
+            }
+            '?' => if e.len() > 2 {
+                st.files.push(FileChange { path: text_of(e[2..e.len()]), area: .Untracked, code: '?' })
+            }
+            _ => {}
+        }
+    }
+    st
+}
+
+pub fn text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// Byte offset of space-separated field `n` (`e.len()` when there are fewer).
+priv fn field_at(e: [u8], n: u64) -> u64 {
+    let at: u64 = 0
+    for _i in 0..n {
+        at = std.bytes.find_byte(e, at, e.len(), ' ') + 1
+        if at > e.len() { return e.len() }
+    }
+    at
+}
+
+priv fn status_header(e: [u8], mut st: Status) {
+    let k = field_at(e, 1)
+    let v = field_at(e, 2)
+    if v >= e.len() { return }
+    let key = text_of(e[k..v - 1])
+    let value = text_of(e[v..e.len()])
+    match key {
+        "branch.oid" => if value != "(initial)" { st.oid = value }
+        "branch.head" => if value != "(detached)" { st.branch = value }
+        "branch.upstream" => st.upstream = value
+        "branch.ab" => {
+            let parts = value.split(" ")
+            if parts.len() == 2 {
+                st.ahead = std.num.parse_u64(parts[0][1..parts[0].len()]) ?? 0
+                st.behind = std.num.parse_u64(parts[1][1..parts[1].len()]) ?? 0
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn add_tracked(e: [u8], path: str, original: str, mut st: Status) {
+    if e.len() < 4 { return }
+    let h = field_at(e, 7)
+    let h_end = std.bytes.find_byte(e, h, e.len(), ' ')
+    let hash = text_of(e[h..h_end])
+    if e[2] != '.' {
+        st.files.push(FileChange { path: path.clone(), original: original.clone(), area: .Staged, code: e[2], index_hash: hash.clone() })
+    }
+    if e[3] != '.' {
+        st.files.push(FileChange { path: path.clone(), area: .Unstaged, code: e[3], index_hash: hash })
+    }
+}

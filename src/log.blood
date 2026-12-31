@@ -1,0 +1,64 @@
+/// Parsers for `git log` and `--name-status -z` (port of `LogParser`).
+namespace sightline
+
+pub const LOG_FORMAT: str = "%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%D%x1f%s%x1e"
+
+pub struct Commit {
+    pub sha: str
+    pub short: str
+    pub author: str
+    pub email: str
+    pub time: i64
+    pub parents: Vec<str>
+    pub refs: str
+    pub subject: str
+}
+
+pub struct CommitFile { pub path: str, pub original: str = "", pub code: u8 }
+
+pub fn parse_log(out: [u8]) -> Vec<Commit> {
+    let commits: Vec<Commit> = []
+    let at: u64 = 0
+    while at < out.len() {
+        let end = std.bytes.find_byte(out, at, out.len(), 0x1e)
+        while at < end && (out[at] == '\n' || out[at] == '\r') { at += 1 }
+        let f: Vec<str> = []
+        let from = at
+        while from <= end && f.len() < 7 {
+            let stop = std.bytes.find_byte(out, from, end, 0x1f)
+            f.push(text_of(out[from..stop]))
+            from = stop + 1
+        }
+        if f.len() == 7 && from <= end {
+            commits.push(Commit {
+                sha: f[0].clone(), short: f[1].clone(), author: f[2].clone(), email: f[3].clone()
+                time: std.num.parse_i64(f[4]) ?? 0
+                parents: if f[5].is_empty() { [] } else { f[5].split(" ") }
+                refs: f[6].clone()
+                subject: text_of(out[from..end])
+            })
+        }
+        at = end + 1
+    }
+    commits
+}
+
+/// `M\0path\0` or `R100\0old\0new\0`.
+pub fn parse_name_status(out: [u8]) -> Vec<CommitFile> {
+    let t: Vec<str> = []
+    for s in text_of(out).split("\0") { if !s.is_empty() { t.push(s.clone()) } }
+    let files: Vec<CommitFile> = []
+    let i: u64 = 0
+    while i + 1 < t.len() {
+        let code = t[i].byte(0)
+        if code == 'R' || code == 'C' {
+            if i + 2 >= t.len() { break }
+            files.push(CommitFile { path: t[i + 2].clone(), original: t[i + 1].clone(), code })
+            i += 3
+        } else {
+            files.push(CommitFile { path: t[i + 1].clone(), code })
+            i += 2
+        }
+    }
+    files
+}

@@ -1,0 +1,251 @@
+/// Repo-level git operations (port of `Git` / `GitCommands`). Always the `git` CLI, so hooks, credentials
+/// and config behave like the terminal.
+namespace sightline
+
+pub const FULL_CONTEXT: str = "1000000"
+priv const OUTPUT_LIMIT: u64 = 1_073_741_824
+
+pub struct GitError { pub message: str }
+
+pub struct Branch { pub name: str, pub remote: bool, pub current: bool, pub date: str }
+
+@derive(Copy)
+pub enum SyncOp { Fetch, Pull, Push }
+
+/// Runs `git -C repo args`. Exit codes other than 0 (and `also_ok`) fail with git's own words.
+///
+/// `path_env` is the `PATH` hooks get: an app opened from Finder has a minimal one, without node and the like.
+pub fn git(repo: str, args: Vec<str>, also_ok: u8 = 0, path_env: str = "") -> Vec<u8> needs { std.sys.Process } fails { GitError } {
+    let cmd = std.sys.command("git")
+    // `--no-optional-locks`: reads must never touch .git/index, or the watcher would loop.
+    cmd.args = ["--no-optional-locks", "--no-pager", "-C", repo.clone()]
+    for a in args { cmd.args.push(a.clone()) }
+    if !path_env.is_empty() {
+        let all: Vec<str> = ["PATH=$path_env", "GIT_TERMINAL_PROMPT=0", "git"]
+        for x in cmd.args { all.push(x.clone()) }
+        cmd = std.sys.command("/usr/bin/env")
+        cmd.args = all
+    }
+    let out = std.sys.run_bytes(cmd, OUTPUT_LIMIT) catch { _ => fail GitError { message: "Could not run git." } }
+    if out.truncated { fail GitError { message: "git printed more than 1 GB; giving up." } }
+    let ok = match out.status { .Code { code } => code == 0 || code == also_ok, _ => false }
+    if !ok || (also_ok != 0 && out.stdout.is_empty() && !out.stderr.is_empty()) {
+        // Hooks often report on stdout: show both.
+        let err = text_of(out.stderr).trim()
+        let std_out = text_of(out.stdout).trim()
+        let both = if err.is_empty() { std_out } else if std_out.is_empty() { err } else { "${err}\n${std_out}" }
+        fail GitError { message: if both.is_empty() { "git ${args[0]} failed" } else { both } }
+    }
+    move out.stdout
+}
+
+pub fn status_of(repo: str) -> Status needs { std.sys.Process } fails { GitError } {
+    parse_status(git(repo, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?)
+}
+
+pub fn list_files(repo: str) -> Vec<u8> needs { std.sys.Process } fails { GitError } {
+    git(repo, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?
+}
+
+/// Adds every path of an `ls-files -z` listing once; nested repos ("dir/") have their own listing.
+pub fn FileIndex.add_listing(mut ix: FileIndex, repo: u64, prefix: str, listing: [u8]) {
+    let seen: Set<str> = Set.new()
+    let at: u64 = 0
+    while at < listing.len() {
+        let end = std.bytes.find_byte(listing, at, listing.len(), 0)
+        if end > at && listing[end - 1] != '/' && seen.insert(text_of(listing[at..end])) {
+            ix.add(repo, prefix, listing[at..end])
+        }
+        at = end + 1
+    }
+}
+
+pub fn branches_of(repo: str) -> Vec<Branch> needs { std.sys.Process } fails { GitError } {
+    let format = "--format=%(refname)%00%(refname:short)%00%(HEAD)%00%(committerdate:relative)"
+    let out = git(repo, ["for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes"])?
+    parse_branches(text_of(out))
+}
+
+pub fn parse_branches(out: str) -> Vec<Branch> {
+    let local: Vec<Branch> = []
+    let remote: Vec<Branch> = []
+    let names: Set<str> = Set.new()
+    for line in out.split("\n") {
+        let f = line.split("\0")
+        if f.len() < 4 { continue }
+        if f[0].starts_with("refs/remotes/") {
+            if f[0].ends_with("/HEAD") { continue }
+            remote.push(Branch { name: f[1].clone(), remote: true, current: false, date: f[3].clone() })
+        } else {
+            let _ = names.insert(f[1].clone())
+            local.push(Branch { name: f[1].clone(), remote: false, current: f[2] == "*", date: f[3].clone() })
+        }
+    }
+    // Hide remote branches that already have a local branch of the same name.
+    for b in remote {
+        let short = match std.bytes.find_byte_opt(b.name, '/') {
+            .Some(at) => b.name[at + 1..b.name.len()].clone()
+            .None => ""
+        }
+        if short.is_empty() || !names.contains(short) {
+            local.push(Branch { name: b.name.clone(), remote: true, current: false, date: b.date.clone() })
+        }
+    }
+    local
+}
+
+pub fn switch_branch(repo: str, b: Branch, path_env: str = "") needs { std.sys.Process } fails { GitError } {
+    let args: Vec<str> = if b.remote { ["switch", "--track", b.name.clone()] } else { ["switch", b.name.clone()] }
+    let _ = git(repo, args, 0, path_env)?
+}
+
+/// Pull is fast-forward only and push never forces: git's error is shown instead.
+pub fn sync(repo: str, op: SyncOp, has_upstream: bool, path_env: str = "") needs { std.sys.Process } fails { GitError } {
+    // No TTY here: make SSH fail fast on a passphrase prompt instead of hanging.
+    let ssh = "core.sshCommand=ssh -o BatchMode=yes"
+    match op {
+        .Fetch => { let _ = git(repo, ["-c", ssh, "fetch", "--prune"], 0, path_env)? }
+        .Pull => { let _ = git(repo, ["-c", ssh, "pull", "--ff-only"], 0, path_env)? }
+        .Push => {
+            if has_upstream { let _ = git(repo, ["-c", ssh, "push"], 0, path_env)?; return }
+            let first = ""
+            for r in text_of(git(repo, ["remote"])?).split("\n") {
+                if first.is_empty() || r == "origin" { first = r.clone() }
+            }
+            if first.is_empty() { fail GitError { message: "This repository has no remote to push to." } }
+            let _ = git(repo, ["-c", ssh, "push", "-u", first, "HEAD"], 0, path_env)?
+        }
+    }
+}
+
+// MARK: Stage, unstage, discard, commit. `--literal-pathspecs`: `[id].tsx` is a name, not a glob.
+
+priv fn with_paths(head: Vec<str>, paths: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["--literal-pathspecs"]
+    for a in head { args.push(a.clone()) }
+    args.push("--")
+    for p in paths { args.push(p.clone()) }
+    args
+}
+
+pub fn stage(repo: str, paths: Vec<str>) needs { std.sys.Process } fails { GitError } {
+    if paths.is_empty() { return }
+    let _ = git(repo, with_paths(["add", "-A"], paths))?
+}
+
+pub fn unstage(repo: str, paths: Vec<str>) needs { std.sys.Process } fails { GitError } {
+    if paths.is_empty() { return }
+    // No HEAD yet (initial commit): restore --staged has nothing to restore from.
+    let _ = git(repo, with_paths(["restore", "--staged"], paths)) catch { _ =>
+        git(repo, with_paths(["rm", "--cached", "-r", "-q"], paths))?
+    }
+}
+
+/// Reverts tracked working-tree changes to the index version.
+pub fn discard(repo: str, paths: Vec<str>) needs { std.sys.Process } fails { GitError } {
+    if paths.is_empty() { return }
+    let _ = git(repo, with_paths(["restore"], paths))?
+}
+
+pub fn commit(repo: str, message: str, path_env: str = "", hooks: bool = true) needs { std.sys.Process } fails { GitError } {
+    let args: Vec<str> = ["commit", "-m", message.clone()]
+    if !hooks { args.push("--no-verify") }
+    let _ = git(repo, args, 0, path_env)?
+}
+
+// MARK: Diffs and history
+
+priv fn text_diff(repo: str, verb: str, tail: Vec<str>, path: str, also_ok: u8 = 0) -> Vec<u8>
+    needs { std.sys.Process } fails { GitError }
+{
+    let out = git(repo, diff_args(verb, false, tail), also_ok)?
+    // `-diff` in .gitattributes (common for lock files) makes git call a text file binary.
+    if out.len() < 4096 && text_of(out).contains("\nBinary files ") {
+        let attr = text_of(git(repo, ["check-attr", "-z", "diff", "--", path.clone()])?)
+        if attr.ends_with("\0unset\0") {
+            let text = git(repo, diff_args(verb, true, tail), also_ok)?
+            if std.bytes.find_byte_opt(text, 0) is .None { return text }
+        }
+    }
+    out
+}
+
+priv fn diff_args(verb: str, as_text: bool, tail: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["--literal-pathspecs", "-c", "core.quotepath=off", "-c", "diff.suppressBlankEmpty=false", verb.clone()]
+    if as_text { args.push("--text") }
+    for a in ["-M", "--no-color", "--no-ext-diff", "--submodule=short", "--unified=${FULL_CONTEXT}"] { args.push(a.clone()) }
+    for t in tail { args.push(t.clone()) }
+    args
+}
+
+pub fn diff_of(repo: str, f: FileChange) -> Vec<u8> needs { std.sys.Process } fails { GitError } {
+    let p = f.path.clone()
+    match f.area {
+        .Staged => {
+            let tail: Vec<str> = ["--cached", "--"]
+            if !f.original.is_empty() { tail.push(f.original.clone()) }
+            tail.push(p.clone())
+            text_diff(repo, "diff", tail, p)?
+        }
+        .Unstaged => text_diff(repo, "diff", ["--", p.clone()], p)?
+        // Plain 2-way diff vs HEAD: the combined format doesn't fit side-by-side columns.
+        .Conflicted => text_diff(repo, "diff", ["HEAD", "--", p.clone()], p)?
+        .Untracked => {
+            if p.ends_with("/") {
+                fail GitError { message: "Nested Git repository. Its changes are tracked in that repository, not in this one." }
+            }
+            text_diff(repo, "diff", ["--no-index", "--", "/dev/null", p.clone()], p, 1)?
+        }
+    }
+}
+
+/// `of`: only commits that touched this file or folder ("" for all). No `--follow`: it breaks `--skip` paging.
+pub fn log_of(repo: str, skip: u64, limit: u64, of: str = "") -> Vec<Commit> needs { std.sys.Process } fails { GitError } {
+    let args: Vec<str> = ["--literal-pathspecs", "log", "--format=${LOG_FORMAT}", "-n", "${limit}", "--skip=${skip}"]
+    if !of.is_empty() { args.push("--"); args.push(of.clone()) }
+    parse_log(git(repo, args)?)
+}
+
+/// Commits on HEAD that aren't on its upstream; none without an upstream.
+pub fn unpushed_of(repo: str) -> Vec<str> needs { std.sys.Process } {
+    let out = git(repo, ["rev-list", "@{upstream}..HEAD"]) catch { _ => return [] }
+    [s.clone() for s in text_of(out).split("\n") if !s.is_empty()]
+}
+
+/// One commit by its hash; none when it can't be read.
+pub fn one_commit(repo: str, sha: str) -> Vec<Commit> needs { std.sys.Process } {
+    parse_log(git(repo, ["log", "--format=${LOG_FORMAT}", "-n", "1", sha.clone()]) catch { _ => return [] })
+}
+
+/// The whole message: subject, an empty line, the rest.
+pub fn message_of(repo: str, sha: str) -> str needs { std.sys.Process } {
+    text_of(git(repo, ["show", "-s", "--format=%B", sha.clone()]) catch { _ => return "" }).trim().clone()
+}
+
+pub fn commit_files(repo: str, c: Commit) -> Vec<CommitFile> needs { std.sys.Process } fails { GitError } {
+    let args: Vec<str> = if c.parents.is_empty() {
+        ["diff-tree", "--root", "-r", "-M", "--no-commit-id", "--name-status", "-z", c.sha.clone()]
+    } else { ["diff", "-M", "--name-status", "-z", "${c.sha}^", c.sha.clone()] }
+    parse_name_status(git(repo, args)?)
+}
+
+/// Whole-file diff of one file in a commit, against its first parent.
+pub fn commit_diff(repo: str, c: Commit, f: CommitFile) -> Vec<u8> needs { std.sys.Process } fails { GitError } {
+    let tail: Vec<str> = if c.parents.is_empty() { ["--root", "--format=", c.sha.clone(), "--"] }
+        else { ["${c.sha}^", c.sha.clone(), "--"] }
+    if !f.original.is_empty() { tail.push(f.original.clone()) }
+    tail.push(f.path.clone())
+    text_diff(repo, if c.parents.is_empty() { "show" } else { "diff" }, tail, f.path)?
+}
+
+/// The `PATH` of the user's login shell, or "" when it can't be told within a few seconds.
+pub fn login_path(program: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["-ilc", "printf '__SIGHTLINE_PATH__%s__END__' \"$$PATH\""]
+    cmd.timeout_ns = 6_000_000_000
+    let out = std.sys.run_bytes(cmd, 1_048_576) catch { _ => return "" }
+    let t = text_of(out.stdout)
+    let a = std.text.find(t, "__SIGHTLINE_PATH__") ?? t.len()
+    let b = std.text.find(t, "__END__") ?? 0
+    if a + 18 < b { t[a + 18..b].clone() } else { "" }
+}

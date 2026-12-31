@@ -1,0 +1,96 @@
+/// Quick open ranking (port of `FileIndex`). All paths share one byte buffer, so a search walks
+/// memory in order and allocates nothing per file.
+namespace sightline
+
+@derive(Copy)
+pub struct IndexEntry {
+    pub repo: u64
+    pub start: u64
+    pub len: u64
+    /// Offset of the file name inside the path.
+    pub name: u64
+}
+
+pub struct FileIndex {
+    pub text: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub lower: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub entries: Vec<IndexEntry> = []
+}
+
+@derive(Copy)
+pub struct Hit { pub entry: u64, pub score: i64, pub len: u64 }
+
+/// Adds one repo-relative path, shown and matched as `prefix/path`.
+pub fn FileIndex.add(mut ix: FileIndex, repo: u64, prefix: str, path: [u8]) {
+    let start = ix.text.len()
+    if !prefix.is_empty() {
+        ix.text.push_str(prefix)
+        ix.text.push_byte('/')
+    }
+    ix.text.push_bytes(path)
+    let name: u64 = 0
+    for i in start..ix.text.len() {
+        let c = ix.text.view_of()[i]
+        ix.lower.push_byte(std.text.ascii_lower(c))
+        if c == '/' { name = i + 1 - start }
+    }
+    ix.entries.push(IndexEntry { repo, start, len: ix.text.len() - start, name })
+}
+
+pub fn FileIndex.path(ix: FileIndex, entry: u64) -> str {
+    let e = ix.entries[entry]
+    text_of(ix.text.view_of()[e.start..e.start + e.len])
+}
+
+/// File-name substring first, then path substring, then a scored subsequence. `repo` limits the
+/// scope; `.None` searches the whole workspace.
+pub fn FileIndex.search(ix: FileIndex, query: str, repo: Option<u64>, limit: u64) -> Vec<Hit> {
+    let q: Vec<u8> = []
+    let raw: [u8] = query
+    for c in raw { if c != ' ' { q.push(std.text.ascii_lower(c)) } }
+    let hits: Vec<Hit> = []
+    if q.is_empty() { return hits }
+    let all = ix.lower.view_of()
+    for i in 0..ix.entries.len() {
+        let e = ix.entries[i]
+        if repo is .Some(r) && r != e.repo { continue }
+        if score_path(q.view_of(), all[e.start..e.start + e.len], e.name) is .Some(score) {
+            hits.push(Hit { entry: i, score, len: e.len })
+        }
+    }
+    hits.sort_by { a, b =>
+        if a.score != b.score { if a.score > b.score { .Less } else { .Greater } }
+        else if a.len != b.len { if a.len < b.len { .Less } else { .Greater } }
+        else if a.entry == b.entry { .Equal } else if a.entry < b.entry { .Less } else { .Greater }
+    }
+    hits.truncate(limit)
+    hits
+}
+
+pub fn score_path(q: [u8], t: [u8], name: u64) -> Option<i64> {
+    let n = t.len().to_i64()
+    let at = std.bytes.find(t, name, t.len(), q)
+    if at < t.len() {
+        let exact: i64 = if at == name { 2000 } else { 0 }
+        return .Some(100_000 + exact - (t.len() - name).to_i64() * 4 - (at - name).to_i64() * 2 - n)
+    }
+    at = std.bytes.find(t, 0, t.len(), q)
+    if at < t.len() { return .Some(50_000 - at.to_i64() - n) }
+    let qi: u64 = 0
+    let score: i64 = 0
+    let next: u64 = std.u64.MAX
+    for ti in 0..t.len() {
+        if t[ti] == q[qi] {
+            score += 1
+            if ti == next { score += 6 }
+            if ti == 0 || is_separator(t[ti - 1]) { score += 8 }
+            if ti >= name { score += 3 }
+            next = ti + 1
+            qi += 1
+            if qi == q.len() { return .Some(score * 20 - n) }
+        }
+    }
+    .None
+}
+
+priv fn is_separator(c: u8) -> bool { c == '/' || c == '.' || c == '_' || c == '-' || c == ' ' }

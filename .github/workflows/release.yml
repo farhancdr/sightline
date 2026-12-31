@@ -1,16 +1,13 @@
 name: Release
 
-# Every push to main that touches the app builds a universal DMG and publishes it as a new
-# GitHub release (next patch version; see scripts/next-version.sh). Docs-only pushes don't release.
+# Every push to main that touches the app tests it, builds the DMG and publishes it as a new GitHub release
+# (next patch version; see scripts/next-version.sh). Docs-only pushes and changes in swift/ don't release.
 on:
   push:
     branches: [main]
     paths:
-      - "Sources/**"
+      - "src/**"
       - "Resources/**"
-      - "Tests/**"
-      - "Package.swift"
-      - "Package.resolved"
       - "Makefile"
       - "scripts/**"
       - ".github/workflows/release.yml"
@@ -27,24 +24,30 @@ concurrency:
 jobs:
   release:
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    env:
+      # Pinned: Blood is pre-alpha and every release can break us. Update both together.
+      BLOOD_VERSION: 0.0.28
+      BLOOD_SHA256: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # tags are needed to pick the next version
 
-      - name: Toolchain
+      - name: Install Blood
         run: |
-          xcodebuild -version
-          swift --version
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o blood.tar.gz \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          echo "$BLOOD_SHA256  blood.tar.gz" | shasum -a 256 -c -
+          mkdir blood-tool && tar -xzf blood.tar.gz -C blood-tool
+          tool=$(find "$PWD/blood-tool" -name blood -type f -perm -u+x | head -n 1)
+          "$tool" --version
+          dirname "$tool" >> "$GITHUB_PATH"
 
       - name: Test
-        # A hung test (e.g. a modal or an AppKit tracking loop waiting for events) fails here in minutes, and
-        # unbuffered output shows which test it was.
         timeout-minutes: 15
-        env:
-          NSUnbufferedIO: "YES"
-        run: swift test
+        run: make test
 
       - name: Pick version
         id: version
@@ -63,17 +66,16 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stamp version
-        if: steps.check.outputs.exists == 'false'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Resources/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Resources/Info.plist
-
       - name: Build DMG
         if: steps.check.outputs.exists == 'false'
-        run: make dmg
+        run: make dmg VERSION="${{ steps.version.outputs.version }}" BUILD="${{ github.run_number }}"
+
+      # Needs a screen and a GPU, which hosted Macs may lack: shown, but doesn't stop a release.
+      - name: Open the app
+        if: steps.check.outputs.exists == 'false'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: make smoke
 
       - name: Publish release
         if: steps.check.outputs.exists == 'false'
@@ -81,10 +83,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          DMG="build/Sightline-$VERSION.dmg"
-          (cd build && shasum -a 256 "Sightline-$VERSION.dmg" > "Sightline-$VERSION.dmg.sha256")
+          cd build
+          DMG="Sightline-Blood-$VERSION.dmg"
+          shasum -a 256 "$DMG" > "$DMG.sha256"
           gh release create "v$VERSION" "$DMG" "$DMG.sha256" \
             --target "$GITHUB_SHA" \
             --title "Sightline $VERSION" \
-            --notes-file .github/release-notes.md \
+            --notes-file ../.github/release-notes.md \
             --generate-notes

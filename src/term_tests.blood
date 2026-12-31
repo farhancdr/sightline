@@ -1,0 +1,101 @@
+/// The terminal on a real shell, and the watcher on a real folder.
+namespace sightline
+
+priv fn with_repo(dir: str) -> App {
+    let a = App { win_w: 1000.0, win_h: 800.0, root: dir.clone(), repos: [Repo { path: dir.clone(), rel: "" }], repo: .Some(0) }
+    a.set.terminal = true
+    a
+}
+
+priv fn screen(a: App) -> str { vt.format_terminal_plain(a.panes[0].state.term, 0) }
+
+/// Runs the terminals until the screen shows `want` (5 s at most).
+priv fn until(mut a: App, mut live: Vec<Live>, want: str) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    for _ in 0..500u64 {
+        let _ = run_terminals(mut a, mut live, "/bin/sh")
+        if screen(a).contains(want) { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "terminal: a shell starts in the repo, runs what is typed, and restarts after exit" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.write_atomic("$dir/only-here.txt", "x")?
+        let a = with_repo(dir)
+        let live: Vec<Live> = []
+        a.update(.Term(.In(.Commit { text: "ls; echo $((40+2))\r", composed: false })))
+        assert until(mut a, mut live, "only-here.txt")
+        assert until(mut a, mut live, "42")
+        // Resizing reaches the shell.
+        a.win_w = 1200.0
+        // The pane settles a resize before telling the shell.
+        for _ in 0..30u64 { let _ = run_terminals(mut a, mut live, "/bin/sh"); std.sys.Clock.sleep(std.time.millis(10)) }
+        a.update(.Term(.In(.Commit { text: "stty size\r", composed: false })))
+        let size = a.cell.grid_for(a.detail_w(), a.term_h() - TERM_BAR)
+        assert until(mut a, mut live, "${size.rows} ${size.cols}")
+        a.update(.Term(.In(.Commit { text: "exit\r", composed: false })))
+        assert until(mut a, mut live, "Shell ended")
+        assert live.is_empty() && a.panes[0].ended
+        a.update(.Term(.In(.Key(vt.KeyEvent { key: .Enter }))))
+        a.update(.Term(.In(.Commit { text: "", composed: false })))
+        let _ = run_terminals(mut a, mut live, "/bin/sh")
+        let _ = run_terminals(mut a, mut live, "/bin/sh")
+        assert live.len() == 1 && !a.panes[0].ended
+        end_all_shells(move live)
+    }
+}
+
+test "terminal: ⌘ keys and ⌃` belong to the window, the rest to the shell" {
+    assert term_key(.Char { ch: 's' }, ui.Mods { cmd: true }, false) is .None
+    assert term_key(.Char { ch: '`' }, ui.Mods { ctrl: true }, false) is .None
+    assert term_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }, false) is .Some(.In(.Key(_)))
+    assert term_key(.Char { ch: 'c' }, ui.Mods { cmd: true }, false) is .Some(.In(.Copy))
+    assert term_key(.Escape, ui.Mods {}, false) is .Some(.In(.Key(_)))
+}
+
+test "watcher: which paths matter" {
+    for p in ["/w/a.ts", "/w/.git/HEAD", "/w/.git/index", "/w/.git/refs/heads/main", "/w/.git/MERGE_HEAD", "/w/.gitignore"] { assert is_relevant(p) }
+    for p in ["/w/.git/index.lock", "/w/.git/objects/aa/bb", "/w/.git/logs/HEAD", "/w/.git", "/w/.git/config", "/w/.DS_Store"] { assert !is_relevant(p) }
+}
+
+test "watcher: an outside edit asks for that repo's status and the open file" {
+    let a = with_repo("/w")
+    a.repos = [Repo { path: "/w/x", rel: "x" }, Repo { path: "/w/y", rel: "y" }]
+    a.open_at(Loc { path: "/w/y/a.ts" }, false)
+    a.outbox.clear()
+    a.receive(.Changed(["/w/y/a.ts", "/w/y/b.ts"]))
+    assert a.outbox.len() == 2
+    assert a.outbox[0] is .ReadRaw { path } && path == "/w/y/a.ts"
+    assert a.outbox[1] is .StatusOf { repo, .. } && repo == 1
+}
+
+test "watcher: real changes arrive, and closing stops it" {
+    provide { std.sys.Host, std.os.Libc, WakeSys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        let roots: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let answers: std.sync.Channel<Done> = std.sync.Channel.unbounded()
+        let ends = open_wake()
+        let seen = false
+        scope {
+            let eyes = fork { watch_all(roots, answers, ends.write) }
+            let _ = roots.send(dir.clone())
+            for i in 0..100u64 {
+                if i % 10 == 5 { let _ = try std.sys.Fs.write_atomic("$dir/made.ts", "$i") }
+                std.sys.Clock.sleep(std.time.millis(50))
+                while answers.try_recv() is .Ok(d) { if d is .Changed(paths) { for p in paths { if p.ends_with("/made.ts") { seen = true } } } }
+                if seen { break }
+            }
+            roots.close()
+            eyes.join_ok()
+        }
+        assert seen
+        roots.release()
+        answers.release()
+    }
+}

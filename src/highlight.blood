@@ -1,0 +1,77 @@
+/// Syntax colors for a diff: every line of the old and the new file is lexed once, in file order, so
+/// multi-line comments and strings carry over.
+namespace sightline
+
+/// Highlighting stops past this much text, like the Swift app.
+pub const MAX_HIGHLIGHT: u64 = 1_000_000
+
+@derive(Copy)
+pub struct Slot { pub at: u64 = 0, pub len: u64 = 0 }
+
+pub struct Colors {
+    pub spans: Vec<syntax.Span> = []
+    /// Span ranges by 1-based file line.
+    pub old: Vec<Slot> = []
+    pub new: Vec<Slot> = []
+}
+
+pub fn language_of(path: str) -> str {
+    let name = base_name(path)
+    match std.bytes.rfind_byte(name, '.') { .Some(at) => name[at + 1..name.len()].clone(), .None => name }
+}
+
+pub fn highlight(d: DiffDoc, path: str) -> Colors {
+    let c = Colors {}
+    let ext = language_of(path)
+    if d.text.len() > MAX_HIGHLIGHT || syntax.lang_from_name(ext) is .Plain { return c }
+    for _ in 0..=d.max_line { c.old.push(Slot {}); c.new.push(Slot {}) }
+    let old = syntax.start(ext)
+    let new = syntax.start(ext)
+    for r in d.rows {
+        if r.left.number > 0 { c.old[r.left.number] = lex_cell(mut old, d, r.left, mut c.spans) }
+        if r.right.number > 0 {
+            // An unchanged line in the same lexer state gets the same colors.
+            c.new[r.right.number] = lex_cell(mut new, d, r.right, mut c.spans)
+        }
+    }
+    c
+}
+
+priv fn lex_cell(mut lx: syntax.Lexer, d: DiffDoc, c: Cell, mut out: Vec<syntax.Span>) -> Slot {
+    let at = out.len()
+    // `lex_line` clears what it is given.
+    let line: Vec<syntax.Span> = []
+    syntax.lex_line(mut lx, d.cell_text(c), mut line)
+    for s in line { out.push(s) }
+    Slot { at, len: out.len() - at }
+}
+
+/// The spans of a cell: old-file lines for removed text, new-file lines otherwise.
+pub fn Colors.of(c: Colors, cell: Cell, left: bool) -> [syntax.Span] {
+    let lines: [Slot] = if left { c.old } else { c.new }
+    if cell.number == 0 || cell.number >= lines.len() { return c.spans[0..0] }
+    let s = lines[cell.number]
+    c.spans[s.at..s.at + s.len]
+}
+
+/// A whole file as unchanged rows, for the read-only viewer.
+pub fn plain_doc(raw: [u8]) -> DiffDoc {
+    if std.bytes.find_byte_opt(raw, 0) is .Some(_) { return DiffDoc.of_message("Binary file") }
+    if raw.len() == 0 { return DiffDoc.of_message("Empty file") }
+    let d = DiffDoc {}
+    let at: u64 = 0
+    let line: u64 = 1
+    while at < raw.len() {
+        let end = std.bytes.find_byte(raw, at, raw.len(), '\n')
+        let stop = if end > at && raw[end - 1] == '\r' { end - 1 } else { end }
+        let start = d.text.len()
+        push_display(mut d.text, raw[at..stop])
+        let c = Cell { start, len: d.text.len() - start, number: line, kind: .Context }
+        d.rows.push(Row { left: Cell {}, right: c })
+        d.inline.push(InlineRow { old: 0, new: line, cell: c })
+        at = end + 1
+        line += 1
+    }
+    d.max_line = line
+    d
+}

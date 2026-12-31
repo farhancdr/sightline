@@ -1,0 +1,202 @@
+/// The middle column: branch bar, tabs, commit box and the list of changes.
+namespace sightline
+
+pub fn panel(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
+    v.col("panel", ui.Box { w: fixed(a.set.panel_w), h: .Fill, style: st }) { mut v =>
+        let .Some(s) = a.status() else {
+            note(l, mut v, if a.repo is .Some(_) { "Loading…" } else { "Select a repo" }, a.set.panel_w)
+            return
+        }
+        branch_bar(a, s, l, mut v)
+        panel_tabs(a, s, l, mut v)
+        match a.panel {
+            .Changes => changes(a, s, l, mut v, h - PANEL_TOP)
+            .Files => explorer(a, l, mut v, h - PANEL_TOP)
+            .History => history(a, l, mut v, h - PANEL_TOP)
+            .Search => search_panel(a, l, mut v, h - PANEL_TOP)
+        }
+    }
+}
+
+priv fn branch_bar(a: App, s: Status, l: bool, mut v: ui.View<Msg>) {
+    v.row("branch", ui.Box { h: fixed(TOP_H), gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let font = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        let count = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        let has = !s.upstream.is_empty()
+        let behind = if s.behind > 0 { "${s.behind}" } else { "" }
+        let ahead = if has && s.ahead > 0 { "${s.ahead}" } else { "" }
+        let used = 26.0 * (if has { 3.0f32 } else { 2.0f32 }) + 6.0 + v.measure_text(behind, count) + v.measure_text(ahead, count) + (if behind.is_empty() { 0.0f32 } else { 3.0f32 }) + (if ahead.is_empty() { 0.0f32 } else { 3.0f32 })
+        let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgba(l, MUTED, 0.2)), clip_children: true })
+        v.row("name", ui.Box { w: .Fill, h: fixed(24.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
+            symbol(l, mut v, "i", "arrow.triangle.branch", 16.0, 12.5, ACCENT)
+            let name = cut(mut v, s.head_label(), font, std.f32.max(a.set.panel_w - 16.0 - used - 48.0, 30.0), true)
+            v.text("t", name, text_style(l, mut v, 12.5, ui.FACE_MEDIUM, ACCENT))
+            symbol(l, mut v, "more", "chevron.down", 12.0, 9.0, ACCENT)
+        }
+        v.on_click(.Open(.Branches))
+        tip_on(a, mut v, "Switch branch: ${s.head_label()}")
+        sync_button(a, mut v, "fetch", 0, "arrow.triangle.2.circlepath", "", "Fetch (git fetch --prune)")
+        if has { sync_button(a, mut v, "pull", 1, "arrow.down", behind, "Pull (fast-forward only) from ${s.upstream}") }
+        sync_button(a, mut v, "push", 2, if has { "arrow.up" } else { "icloud.and.arrow.up" }, ahead, if has { "Push to ${s.upstream}" } else { "Publish branch (git push -u)" })
+    }
+}
+
+/// Only one of them runs at a time; the running one spins.
+priv fn sync_button(a: App, mut v: ui.View<Msg>, key: str, op: u8, name: str, count: str, help: str) {
+    let l = a.light
+    let busy = a.syncing == .Some(op.to_u64())
+    let color = if a.acting { MUTED } else if count.is_empty() { MUTED } else { ACCENT }
+    let st = v.style(ui.Style { radius: 5.0, opacity: if a.acting && !busy { 0.4 } else { 1.0 }, hover_bg: .Some(rgba(l, MUTED, if a.acting { 0.0 } else { 0.2 })) })
+    v.row(key, ui.Box { w: .Hug, h: fixed(24.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
+        if busy { ui.kit.spinner(mut v, "busy", 14.0, rgb(l, ACCENT)) } else { symbol(l, mut v, "i", name, 16.0, 12.5, color) }
+        if !count.is_empty() { v.text("n", count, text_style(l, mut v, 11.5, ui.FACE_MEDIUM, color)) }
+        v.describe_label(help)
+    }
+    v.on_click(.Sync(op))
+    tip_on(a, mut v, help)
+}
+
+priv fn panel_tabs(a: App, s: Status, l: bool, mut v: ui.View<Msg>) {
+    v.col("tabs", ui.Box { h: fixed(PANEL_TOP - TOP_H), pad: ui.Insets { left: 10.0, top: 3.0, right: 10.0, bottom: 9.0 } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, PANEL_TOP - TOP_H - 1.0, a.set.panel_w, 1.0), fill: rgb(l, BORDER) })
+        let strip = v.style(ui.Style { radius: 7.0, bg: .Some(rgba(l, MUTED, 0.12)), pad: ui.Insets.all(2.0) })
+        v.row("strip", ui.Box { h: .Fill, gap: 2.0, style: strip }) { mut v =>
+            panel_tab(a, mut v, "changes", "Changes", s.changed_count(), .Changes, "Changes (⌘1)")
+            panel_tab(a, mut v, "files", "Files", 0, .Files, "Files (⌘2)")
+            panel_tab(a, mut v, "history", "History", 0, .History, "History (⌘3)")
+            panel_tab(a, mut v, "search", "", 0, .Search, "Search all repos (⇧⌘F)")
+        }
+    }
+}
+
+priv fn panel_tab(a: App, mut v: ui.View<Msg>, key: str, label: str, count: u64, p: Panel, help: str) {
+    let l = a.light
+    let on = a.panel == p
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(rgba(l, CANVAS, if on { 1.0 } else { 0.0 })), hover_bg: .Some(if on { rgb(l, CANVAS) } else { rgba(l, MUTED, 0.12) }), shadow_blur: if on { 1.0 } else { 0.0 }, shadow_dy: 0.5, shadow_alpha: if on { 0.12 } else { 0.0 }, clip_children: true })
+    v.row(key, ui.Box { w: if label.is_empty() { fixed(30.0) } else { .Fill }, h: .Fill, gap: 4.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        let color = if on { TEXT } else { MUTED }
+        if label.is_empty() { symbol(l, mut v, "i", "magnifyingglass", 16.0, 11.5, color) } else { v.text("t", label, text_style(l, mut v, 12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, color)) }
+        if count > 0 { badge(l, mut v, "n", "$count", if on { ACCENT } else { MUTED }) }
+        v.describe_label(help)
+    }
+    v.on_click(.ShowPanel(p))
+    tip_on(a, mut v, help)
+}
+
+// MARK: Changes
+
+pub fn changes(a: App, s: Status, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let top = a.commit_box()
+    v.col("commit", ui.Box { h: fixed(top), gap: 6.0, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+        note_box(a, l, mut v, "Message (⌘↵ to commit on ${s.head_label()})")
+        let ready = a.has_changes() && !a.acting
+        let committing = a.doing == .Commit
+        let blue = ui.Color.from_rgb(if l { 0x0969DA } else { 0x1F6FEB }, 1.0)
+        let st = v.style(ui.Style {
+            radius: 6.0, bg: .Some(if ready || committing { blue } else { rgba(l, MUTED, 0.15) })
+            hover_bg: .Some(if ready { ui.Color.from_rgb(if l { 0x0860CA } else { 0x388BFD }, 1.0) } else if committing { blue } else { rgba(l, MUTED, 0.15) })
+        })
+        v.row("buttons", ui.Box { h: fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
+            let staged = s.section(.Staged).len()
+            v.row("go", ui.Box { w: .Fill, h: fixed(28.0), gap: 5.0, align: .Center, justify: .Center, style: st }) { mut v =>
+                let ink = if ready || committing { ui.Color.from_rgb(0xFFFFFF, 1.0) } else { rgb(l, MUTED) }
+                if committing { ui.kit.spinner(mut v, "busy", 13.0, ink) } else { v.system_symbol("i", "checkmark", 15.0, 12.0, 2, .Color { color: ink }) }
+                v.text("t", if committing { "Committing…" } else { "Commit" }, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(ink) }))
+            }
+            v.on_click(.Commit)
+            tip_on(a, mut v, if staged > 0 { "Commit $staged staged ${if staged == 1 { "file" } else { "files" }} (⌘↵)" } else { "Nothing staged: you'll be asked to stage all" })
+            let plain = v.style(ui.Style { radius: 6.0, bg: .Some(rgba(l, MUTED, 0.15)), hover_bg: .Some(rgba(l, MUTED, if ready { 0.28 } else { 0.15 })) })
+            v.row("nohooks", ui.Box { w: .Hug, h: fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: plain }) { mut v => v.text("t", "No Verify", text_style(l, mut v, 12.0, ui.FACE_MEDIUM, if ready { TEXT } else { MUTED })) }
+            v.on_click(.CommitNoHooks)
+            tip_on(a, mut v, "Commit without hooks: git commit --no-verify skips pre-commit and commit-msg")
+        }
+    }
+    let view = h - top
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("files", ui.Box { w: .Fill, h: fixed(view), style: clip }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, a.set.panel_w, 1.0), fill: rgb(l, BORDER) })
+        let rows = change_rows(s)
+        if rows.is_empty() { nothing(l, mut v, "checkmark.circle", "No local changes", "", a.set.panel_w) }
+        let at = visible([if r is .Head { .. } { HEAD_ROW } else { FILE_ROW } for r in rows], a.file_scroll, view)
+        v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, at) { mut v =>
+            for i in at.first..at.end {
+                match rows[i] {
+                    .Head { area, count } => change_head(a, s, area, count, l, mut v, i)
+                    .Item(f) => change_row(a, s.files[f], l, mut v, f, i)
+                }
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dy, .. } => .Send(.ScrollFiles { dy, view: ev.rect.h })
+        _ => .Pass
+    } }
+}
+
+/// A section's title; its buttons for all files show while the pointer is on it.
+priv fn change_head(a: App, s: Status, area: Area, count: u64, l: bool, mut v: ui.View<Msg>, i: u64) {
+    head_row(l, mut v, i) { mut v =>
+        let title = match area { .Conflicted => "MERGE CONFLICTS", .Staged => "STAGED", _ => "CHANGES" }
+        v.text("t", "$title  $count", text_style(l, mut v, 10.5, ui.FACE_SEMIBOLD, MUTED))
+        let seen: u64 = 0
+        for f in s.section(area) { if a.is_reviewed(s.files[f]) { seen += 1 } }
+        if seen > 0 { v.text("seen", if seen == count { "all reviewed" } else { "$seen reviewed" }, text_style(l, mut v, 10.5, ui.FACE_MEDIUM, ADDED)) }
+        v.spacer("gap", .Fill, fixed(1.0))
+        if a.hover == .Head(i) {
+            if area == .Staged { icon_button(a, mut v, "all", "minus", "Unstage All Changes", ACCENT, .UnstageAll, 20.0, 12.0) }
+            if area == .Unstaged {
+                icon_button(a, mut v, "none", "arrow.uturn.backward", "Discard All Changes", ACCENT, .AskDiscardAll, 20.0, 12.0)
+                icon_button(a, mut v, "all", "plus", "Stage All Changes", ACCENT, .StageAll, 20.0, 12.0)
+            }
+            if area == .Conflicted { icon_button(a, mut v, "all", "plus", "Mark All Resolved (stage)", ACCENT, .ResolveAll, 20.0, 12.0) }
+        }
+    }
+    hover_on(a, mut v, .Head(i))
+}
+
+pub fn change_row(a: App, f: FileChange, l: bool, mut v: ui.View<Msg>, ix: u64, row: u64) {
+    let here = a.hover == .Row(row)
+    let seen = a.is_reviewed(f)
+    item_row(l, mut v, row, FILE_ROW, 6.0, f.path == a.sel_path && f.area == a.sel_area, a.focus == .List, .SelectFile(ix)) { mut v =>
+        icon_button(a, mut v, "seen", if seen { "checkmark.square.fill" } else { "square" }, if seen { "Reviewed. Click to unmark (⌥⌘V)." } else { "Mark as reviewed (⌥⌘V). Resets if the file changes again." }, if seen { ADDED } else { MUTED }, .Review(ix), 18.0, 12.5)
+        symbol(l, mut v, "type", file_icon(f.path), 16.0, 11.0, MUTED)
+        let buttons: f32 = if !here { 0.0 } else { 25.0 * ((if f.code == 'D' { 0.0f32 } else { 1.0f32 }) + (if f.area == .Unstaged || f.area == .Untracked { 2.0f32 } else { 1.0f32 })) }
+        // Window: 6+6 around the row, 16 padding, checkbox, icon, letter and the gaps between them.
+        let room = a.set.panel_w - 12.0 - 16.0 - 18.0 - 16.0 - 12.0 - 25.0 - buttons
+        let used = file_name(l, mut v, base_name(f.path), 12.5, if seen { MUTED } else { TEXT }, f.code == 'D', room)
+        let small = ui.Font.sized(10.5, ui.FACE_REGULAR)
+        let dir = dir_name(f.path)
+        let folder = if f.original.is_empty() { if dir.is_empty() { "" } else { dir[0..dir.len() - 1].clone() } } else { "← ${f.original}" }
+        let fits = room - used - 6.0
+        let shown = if fits < 16.0 { "" } else { cut(mut v, folder, small, fits) }
+        line(l, mut v, "dir", shown, 10.5, MUTED)
+        if here {
+            if f.code != 'D' { icon_button(a, mut v, "open", "doc.on.doc", "Open File", ACCENT, .OpenPath("${a.repo_path()}/${f.path}"), 20.0, 11.5) }
+            if f.area == .Staged { icon_button(a, mut v, "un", "minus", "Unstage Changes", ACCENT, .UnstageFile(ix), 20.0, 12.0) }
+            else if f.area == .Conflicted { icon_button(a, mut v, "stage", "plus", "Mark Resolved (stage)", ACCENT, .StageFile(ix), 20.0, 12.0) }
+            else {
+                icon_button(a, mut v, "discard", "arrow.uturn.backward", "Discard Changes", ACCENT, .AskDiscard(ix), 20.0, 11.5)
+                icon_button(a, mut v, "stage", "plus", "Stage Changes", ACCENT, .StageFile(ix), 20.0, 12.0)
+            }
+        }
+        code_letter(l, mut v, f.code)
+    }
+    v.on_right_click(.Menu(.Change(ix)))
+    hover_on(a, mut v, .Row(row), f.path)
+}
+
+pub fn code_letter(l: bool, mut v: ui.View<Msg>, code: u8) {
+    v.row("code", ui.Box { w: fixed(12.0), h: fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+        v.text("t", if code == '?' { "U" } else { text_of([code]) }, text_style(l, mut v, 11.0, ui.FACE_BOLD, status_color(code)))
+    }
+}
+
+/// A symbol, a line and a smaller one, for an empty list or pane.
+pub fn nothing(l: bool, mut v: ui.View<Msg>, name: str, title: str, more: str, w: f32) {
+    v.col("nothing", ui.Box { w: fixed(w), gap: 8.0, align: .Center, pad: ui.Insets.xy(18.0, 36.0) }) { mut v =>
+        symbol(l, mut v, "i", name, 40.0, 30.0, MUTED, 0.8)
+        v.text_box("t", title, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), color: .Some(rgb(l, TEXT)) }))
+        if !more.is_empty() { v.text_box("m", more, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(l, MUTED)) })) }
+    }
+}

@@ -1,0 +1,124 @@
+/// `VimEngineTests` from the Swift app, plus UTF-8 cases.
+namespace sightline
+
+priv struct Rig { e: Edit, v: Vim }
+
+priv fn rig(text: str, at: u64) -> Rig {
+    let e = Edit.open("/w/a.swift", text)
+    e.select(Sel.at(at))
+    Rig { e, v: Vim {} }
+}
+
+/// `\n` is Return, `\x1b` is Esc. Keys Vim leaves alone are typed.
+priv fn Rig.feed(mut r: Rig, keys: str) -> str {
+    let i: u64 = 0
+    while i < keys.len() {
+        let j = i + 1
+        while j < keys.len() && keys.byte(j) & 0xC0 == 0x80 { j += 1 }
+        let c = keys[i..j]
+        let k: VimKey = match c { "\n" => .Enter, "\x1b" => .Esc, _ => .Char(c.clone()) }
+        if !r.v.key(mut r.e, k) { if c == "\n" { r.e.newline() } else { r.e.insert(c, true) } }
+        i = j
+    }
+    text_of(r.e.text)
+}
+priv fn Rig.after(mut r: Rig, keys: str) -> u64 { let _ = r.feed(keys); r.e.main().caret }
+
+test "vim motions" {
+    let r = rig("foo.bar(baz) qux\n  second line\nthird", 0)
+    assert r.after("w") == 3
+    assert r.after("w") == 4
+    assert r.after("W") == 13
+    assert r.after("b") == 11
+    assert r.after("0") == 0
+    assert r.after("e") == 2
+    assert r.after("$") == 15
+    assert r.after("j") == 29
+    assert r.after("^") == 19
+    assert r.after("G") == 31
+    assert r.after("gg") == 0
+    assert r.after("fb") == 4
+    assert r.after(";") == 8
+    assert r.after("0tz") == 9
+    assert r.after("2G") == 19
+    assert r.after("0f(%") == 17
+}
+
+test "vim delete, change, yank, paste" {
+    let r = rig("one two three\nfour\nfive", 0)
+    assert r.feed("dw") == "two three\nfour\nfive"
+    assert r.feed("x") == "wo three\nfour\nfive"
+    assert r.feed("dd") == "four\nfive"
+    assert r.feed("p") == "four\nwo three\nfive" && r.e.main().caret == 5
+    assert r.feed("yyP") == "four\nwo three\nwo three\nfive"
+    assert r.feed("2dd") == "four\nfive"
+    let q = rig("let name = \"old value\";", 0)
+    assert q.feed("fociwfresh\x1b") == "let name = \"fresh value\";"
+    assert q.feed("ci\"new\x1b") == "let name = \"new\";" && q.v.mode == .Normal
+    let b = rig("call(a, b) { body }", 5)
+    assert b.feed("di(") == "call() { body }"
+    assert b.feed("f{da{") == "call() "
+    let w = rig("alpha beta", 0)
+    assert w.feed("cwgamma\x1b") == "gamma beta"
+    assert w.feed("wD") == "gamma "
+}
+
+test "vim insert commands" {
+    let r = rig("  body\nend", 0)
+    assert r.feed("Ahead\x1b") == "  bodyhead\nend" && r.e.main().caret == 9
+    assert r.feed("Itop \x1b") == "  top bodyhead\nend"
+    assert r.feed("onext\x1b") == "  top bodyhead\n  next\nend"
+    assert r.feed("Oprev\x1b") == "  top bodyhead\n  prev\n  next\nend"
+    assert r.feed("ggJ") == "  top bodyhead prev\n  next\nend"
+    assert r.feed("0rX") == "X top bodyhead prev\n  next\nend"
+    assert r.feed("w~") == "X Top bodyhead prev\n  next\nend"
+    assert r.feed("guiw") == "X top bodyhead prev\n  next\nend"
+    assert r.feed("gUiw") == "X TOP bodyhead prev\n  next\nend"
+}
+
+test "vim undo, redo and dot" {
+    let r = rig("a b c d", 0)
+    assert r.feed("x") == " b c d"
+    assert r.feed("u") == "a b c d"
+    let _ = r.v.key(mut r.e, .Ctrl("r"))
+    assert text_of(r.e.text) == " b c d"
+    let d = rig("one\ntwo\nthree\nfour", 0)
+    assert d.feed("dd.") == "three\nfour"
+    let c = rig("foo bar foo", 0)
+    assert c.feed("ciwbaz\x1bww.") == "baz bar baz"
+}
+
+test "vim visual modes" {
+    let r = rig("hello world\nsecond\nthird", 0)
+    assert r.feed("vlld") == "lo world\nsecond\nthird" && r.v.mode == .Normal
+    assert r.feed("jVyggP") == "second\nlo world\nsecond\nthird"
+    assert r.feed("Vj>") == "  second\n  lo world\nsecond\nthird"
+    assert r.feed("viwU") == "  SECOND\n  lo world\nsecond\nthird"
+    let b = rig("keep [inner] keep", 0)
+    assert b.feed("fivi[d") == "keep [] keep"
+}
+
+test "vim search and ex commands" {
+    let r = rig("alpha\nbeta alpha\ngamma alpha", 0)
+    assert r.after("/alpha\n") == 11
+    assert r.after("n") == 23
+    assert r.after("n") == 0
+    assert r.after("N") == 23
+    assert r.after(":2\n") == 6
+    assert r.feed(":s/alpha/omega/\n") == "alpha\nbeta omega\ngamma alpha"
+    assert r.feed(":%s/a/A/g\n") == "AlphA\nbetA omegA\ngAmmA AlphA"
+    let _ = r.feed(":w\n:q\nZZggwgd")
+    let want: Vec<VimAct> = [.Save, .Close, .SaveClose, .Word("betA")]
+    assert r.v.acts == want
+    let s = rig("let total = sum(total)", 0)
+    assert s.after("w*") == 16
+    let g = rig("key=value", 0)
+    assert g.feed(":s/(\\w+)=(\\w+)/\\2=\\1/\n") == "value=key"
+}
+
+test "vim keeps accented characters whole" {
+    let r = rig("éa b", 0)
+    assert r.feed("x") == "a b"
+    assert r.feed("rü") == "ü b"
+    assert r.feed("lx") == "üb"
+}

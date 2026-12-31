@@ -1,0 +1,89 @@
+/// The repo list.
+namespace sightline
+
+pub fn sidebar(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let bg = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
+    v.col("side", ui.Box { w: fixed(a.set.side_w), h: .Fill, style: bg }) { mut v =>
+        v.row("filter", ui.Box { h: fixed(REPO_TOP), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            let on = a.set.only_changed
+            let changed: u64 = 0
+            for i in 0..a.repos.len() { if a.statuses.get_view(i) is .Some(s) { if !s.files.is_empty() || s.ahead > 0 { changed += 1 } } }
+            search_field(a, l, mut v, "q", if a.set.side_w < 250.0 { "Filter (⌘T)" } else { "Filter repos (⌘T)" }, a.repo_filter, !a.repo_filter.is_empty(), .RepoFilter("")) { move t => Msg.RepoFilter(move t) }
+            icon_button(a, mut v, "changed", if on { "line.3.horizontal.decrease.circle.fill" } else { "line.3.horizontal.decrease.circle" }
+                if on { "Showing $changed repos with changes or unpushed commits. Click to show all." } else { "Show only repos with changes or unpushed commits" }, if on { ACCENT } else { MUTED }, .ToggleOnlyChanged, 24.0, 14.0)
+            icon_button(a, mut v, "sort", "arrow.up.arrow.down", "Sort repos: by folder, most recently opened, most opened, or most local changes", MUTED, .Menu(.Sort))
+        }
+        let view = h - REPO_TOP
+        let rows = a.side_rows()
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("list", ui.Box { w: .Fill, h: fixed(view), style: clip }) { mut v =>
+            let w = a.set.side_w
+            if a.scanning && a.repos.is_empty() { waiting(l, mut v, "Scanning…", w) }
+            else if rows.is_empty() {
+                if a.root.is_empty() { note(l, mut v, "No folder open", w) }
+                else if a.repos.is_empty() { nothing(l, mut v, "folder.badge.questionmark", "No repos found", "", w) }
+                else if a.repo_filter.is_empty() { nothing(l, mut v, "checkmark.circle", "No changes anywhere", "Every repo is clean and pushed.", w) }
+                else { nothing(l, mut v, "magnifyingglass", "No results for “${a.repo_filter}”", "", w) }
+            }
+            let at = visible([if r is .Head(_) { HEAD_ROW } else { REPO_ROW } for r in rows], a.repo_scroll, view)
+            v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, at) { mut v =>
+                for i in at.first..at.end {
+                    match rows[i] {
+                        .Head(name) => head_row(l, mut v, i) { mut v => heading(l, mut v, name) }
+                        .Item(r) => repo_row(a, l, mut v, r, i)
+                    }
+                }
+            }
+        }
+        v.on_input { move ev => match ev.kind {
+            .Wheel { dy, .. } => .Send(.ScrollRepos { dy, view: ev.rect.h })
+            _ => .Pass
+        } }
+    }
+}
+
+/// A field with a magnifier in front, and ✕ to empty it.
+@inline
+pub fn search_field(a: App, l: bool, mut v: ui.View<Msg>, key: str, hint: str, text: str, clear: bool, move empty: Msg, send: |move str| -> Msg) {
+    let st = v.style(ui.Style { bg: .Some(rgb(l, CANVAS)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 6.0, clip_children: true })
+    v.row("${key}box", ui.Box { w: .Fill, h: fixed(28.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 5.0, top: 0.0, right: 3.0, bottom: 0.0 }, style: st }) { mut v =>
+        symbol(l, mut v, "i", "magnifyingglass", 16.0, 11.0, MUTED)
+        let inner = v.style(ui.Style { bg: .Some(rgba(l, CANVAS, 0.0)), color: .Some(rgb(l, if text.is_empty() { MUTED } else { TEXT })), caret_ink: .Some(rgb(l, TEXT)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(4.0, 0.0) })
+        v.field(key, hint, text, ui.FieldSpec { h: fixed(26.0), style: inner }, send)
+        if key == "q" { v.on_key(.Enter, ui.Mods {}, .FirstRepo); v.on_key(.Escape, ui.Mods {}, .LeaveFilter) }
+        if clear { icon_button(a, mut v, "x", "xmark.circle.fill", "Clear", MUTED, move empty, 20.0, 12.0) }
+    }
+}
+
+pub fn waiting(l: bool, mut v: ui.View<Msg>, text: str, w: f32) {
+    v.col("waiting", ui.Box { w: fixed(w), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 36.0) }) { mut v =>
+        ui.kit.spinner(mut v, "s", 18.0, rgb(l, MUTED))
+        if !text.is_empty() { v.text("t", text, text_style(l, mut v, 12.0, ui.FACE_REGULAR, MUTED)) }
+    }
+}
+
+pub fn repo_row(a: App, l: bool, mut v: ui.View<Msg>, r: u64, ix: u64) {
+    // Outside the folder order a repo's folder isn't in a heading, so its row says it.
+    let full = a.set.sort != "folder" && !a.repos[r].rel.is_empty()
+    let name = if full { a.repos[r].rel.clone() } else { a.repos[r].name() }
+    item_row(l, mut v, ix, REPO_ROW, 6.0, a.repo == .Some(r), a.focus == .Repos, .PickRepo(r)) { mut v =>
+        let room = a.set.side_w - 12.0 - 16.0
+        let labels: Vec<(str, u32)> = []
+        if a.statuses.get_view(r) is .Some(s) {
+            if s.behind > 0 { labels.push(("↓${s.behind}", MODIFIED)) }
+            if s.ahead > 0 { labels.push(("↑${s.ahead}", ACCENT)) }
+            let n = s.changed_count()
+            if n > 0 { labels.push(("$n", MUTED)) }
+        }
+        for x in labels { room -= v.measure_text(x.0, ui.Font.sized(10.0, ui.FACE_SEMIBOLD)) + 16.0 }
+        v.col("names", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            let shown = cut(mut v, name, ui.Font.sized(13.0, ui.FACE_REGULAR), room, true)
+            line(l, mut v, "n", shown, 13.0, TEXT)
+            if a.statuses.get_view(r) is .Some(s) {
+                let head = cut(mut v, s.head_label(), ui.Font.sized(10.5, ui.FACE_REGULAR), room, true)
+                line(l, mut v, "b", head, 10.5, if s.branch.is_empty() { CONFLICT } else { MUTED })
+            }
+        }
+        for i in 0..labels.len() { badge(l, mut v, "b$i", labels[i].0, labels[i].1) }
+    }
+}

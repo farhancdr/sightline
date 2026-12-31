@@ -1,0 +1,205 @@
+/// The menu bar, right-click menus and what their items do.
+namespace sightline
+
+priv fn with_tabs() -> App {
+    let a = App { win_w: 1360.0, win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 .M N... 1 1 1 a b src/a.ts\01 M. N... 1 1 1 a b src/b.ts\0? new.ts\0"), prints: [] })
+    a.update(.SelectRepo(0))
+    for f in ["a.ts", "b.ts", "c.ts"] {
+        a.open_at(Loc { path: "/w/api/$f", line: 0 }, false)
+        a.receive(.Raw { path: "/w/api/$f", raw: std.bytes.of_str("one\ntwo\n"), ok: true })
+    }
+    a.outbox.clear()
+    a
+}
+
+priv fn show(a: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn act(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { a.update(move m); move c }
+
+priv fn titles(list: Vec<MenuItem>) -> str { std.text.join([m.title.clone() for m in list], "|") }
+
+/// Runs the item called `title`, like a click on it.
+priv fn choose(mut a: App, move list: Vec<MenuItem>, title: str) -> bool {
+    for m in move list { if m.title == title { a.update(move m.msg); return true } }
+    false
+}
+
+test "menus: every shortcut is used once and can be read" {
+    let a = with_tabs()
+    let seen: Set<str> = Set.new()
+    for m in a.menu_items() {
+        if m.place == "Toolbar" || m.key.is_empty() { continue }
+        assert menu_key(m.key).is_some()
+        assert seen.insert("${m.mods}:${m.key}")
+        assert !m.mods.is_empty()
+    }
+    // macOS keeps these for hiding the app and other apps.
+    assert !seen.contains("c:h") && !seen.contains("co:h")
+    assert seen.len() > 35
+}
+
+test "menus: items do what they say, and checkmarks follow" {
+    let a = with_tabs()
+    assert choose(mut a, a.menu_items(), "Light") && a.set.theme == "light"
+    for m in a.menu_items() { if m.place == "View/Theme" { assert m.on == (m.title == "Light") } }
+    assert choose(mut a, a.menu_items(), "Vim Mode") && a.set.vim
+    assert choose(mut a, a.menu_items(), "Hide Repo Sidebar") && !a.set.sidebar
+    assert choose(mut a, a.menu_items(), "Show Repo Sidebar") && a.set.sidebar
+    assert choose(mut a, a.menu_items(), "Most Changes") && a.set.sort == "changes"
+    assert choose(mut a, a.menu_items(), "Match App Theme") && a.set.term_colors == "app"
+}
+
+test "menus: editor commands need the keyboard in the editor" {
+    let a = with_tabs()
+    a.update(.InEditor(.DeleteLines))
+    assert text_of(a.edits[a.active_ix() ?? 9].text) == "one\ntwo\n"
+    a.update(.Typing(true))
+    a.update(.InEditor(.DeleteLines))
+    assert text_of(a.edits[a.active_ix() ?? 9].text) == "two\n"
+}
+
+test "menus: clicking the editor gives it the keyboard, the filter takes it" {
+    let a = with_tabs()
+    let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+    show(a, mut w)
+    w.input_with(mut a, .Down { x: 900.0, y: TOP_H + TAB_H + 60.0 }, draw, act)
+    w.input_with(mut a, .Up { x: 900.0, y: TOP_H + TAB_H + 60.0 }, draw, act)
+    assert a.typing
+    w.input_with(mut a, .Down { x: 60.0, y: 24.0 }, draw, act)
+    w.input_with(mut a, .Up { x: 60.0, y: 24.0 }, draw, act)
+    assert !a.typing
+}
+
+test "tabs: close others, to the right and all; unsaved edits ask once" {
+    let a = with_tabs()
+    a.update(.CloseRight(1))
+    assert a.tabs.paths.len() == 2
+    a.update(.CloseOthers(1))
+    assert a.tabs.paths.len() == 1 && a.tabs.active == "/w/api/b.ts"
+    a.update(.Edit(.Type("x")))
+    a.update(.CloseAll)
+    assert a.overlay == .Ask && a.tabs.paths.len() == 1
+    a.update(.Refuse)
+    assert a.tabs.paths.is_empty() && a.edits.is_empty()
+}
+
+test "right-click: menus fit what is under the pointer" {
+    let a = with_tabs()
+    assert titles(a.context_items(.Tab(0))).starts_with("Close|Close Others|Close to the Right|Close All")
+    let s = a.context_items(.Change(0))
+    assert titles(s).contains("Copy Relative Path") && titles(s).contains("Reveal in Finder")
+    assert choose(mut a, a.context_items(.Change(0)), "Copy Relative Path")
+    assert (a.clip ?? "").starts_with("api/")
+    assert a.context_items(.Tab(9)).is_empty() && a.context_items(.Change(99)).is_empty() && a.context_items(.Commit(0)).is_empty()
+    a.update(.ShowPanel(.Files))
+    a.receive(.Dir { path: "/w/api", entries: [Entry { name: "src", dir: true }, Entry { name: "b.ts", dir: false }] })
+    a.update(.TreeMenu(1))
+    assert a.popup == .Some(.Tree) && a.tree.focus == "/w/api/b.ts"
+    assert titles(a.context_items(.Tree)).contains("Rename…|Move to Trash")
+    a.update(.TreeMenu(50))
+    assert titles(a.context_items(.Tree)) == "New File…|New Folder…"
+}
+
+test "discard all asks first, then keeps staged files" {
+    let a = with_tabs()
+    a.update(.AskDiscardAll)
+    assert a.overlay == .Ask && a.outbox.is_empty()
+    a.update(.Confirm)
+    let ok = false
+    for j in a.outbox { if j is .Act { act: .Discard { tracked, untracked }, .. } { ok = tracked == ["src/a.ts"] && untracked == ["new.ts"] } }
+    assert ok
+}
+
+test "edges: dragging resizes the repo list and the panel, within limits, and is remembered" {
+    let a = with_tabs()
+    let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+    show(a, mut w)
+    let x = SIDE_W + 4.0
+    w.input_with(mut a, .Down { x, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Move { x: x + 60.0, y: 400.0 }, draw, act)
+    assert a.set.side_w == SIDE_W + 60.0
+    w.input_with(mut a, .Move { x: 5.0, y: 400.0 }, draw, act)
+    assert a.set.side_w == 180.0
+    w.input_with(mut a, .Move { x: 304.0, y: 400.0 }, draw, act)
+    a.set_dirty = false
+    w.input_with(mut a, .Up { x: 304.0, y: 400.0 }, draw, act)
+    assert a.set.side_w == 300.0 && a.set_dirty && a.sizing is .None
+    // The app redraws after every message; the next press must see the new layout.
+    show(a, mut w)
+    let p = 300.0 + GRIP + PANEL_W + 4.0
+    w.input_with(mut a, .Down { x: p, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Move { x: p + 50.0, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Up { x: p + 50.0, y: 400.0 }, draw, act)
+    assert a.set.panel_w == PANEL_W + 50.0 && a.set.side_w == 300.0
+    // Without the button held, passing over an edge changes nothing.
+    w.input_with(mut a, .Move { x: 304.0, y: 300.0 }, draw, act)
+    assert a.set.side_w == 300.0
+}
+
+test "commit: asks for a message, then to stage everything when nothing is staged" {
+    let a = App { win_w: 1360.0, win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }, Repo { path: "/w/web", rel: "web" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 .M N... 1 1 1 a b src/a.ts\0? new.ts\0"), prints: [] })
+    a.receive(.Status { repo: 1, status: parse_status("# branch.head main\0"), prints: [] })
+    a.update(.SelectRepo(0))
+    a.outbox.clear()
+    a.update(.Commit)
+    assert a.focus == .Message && a.outbox.is_empty()
+    a.update(.CommitText("Fix it"))
+    a.update(.Commit)
+    assert a.overlay == .Ask && a.outbox.is_empty()
+    assert a.focus == .Answer
+    a.update(.Confirm)
+    let ok = false
+    for j in a.outbox { if j is .Act { act: .Commit { message, stage, .. }, .. } { ok = message == "Fix it" && stage == ["src/a.ts", "new.ts"] } }
+    assert ok
+}
+
+test "commit: every repo keeps its own message" {
+    let a = App { win_w: 1360.0, win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }, Repo { path: "/w/web", rel: "web" }]))
+    a.update(.SelectRepo(0))
+    a.update(.CommitText("for api"))
+    a.update(.SelectRepo(1))
+    assert a.message.is_empty()
+    a.update(.CommitText("for web"))
+    // The commit in api ends while web is open.
+    a.receive(.Acted { repo: 0, error: "", committed: true })
+    assert a.message == "for web"
+    a.update(.SelectRepo(0))
+    assert a.message.is_empty()
+}
+
+test "edges: the resize pointer shows only over an edge" {
+    let a = with_tabs()
+    let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+    show(a, mut w)
+    w.input_with(mut a, .Move { x: 60.0, y: 330.0 }, draw, act)
+    assert a.edge is .None
+    w.input_with(mut a, .Move { x: 254.0, y: 400.0 }, draw, act)
+    assert a.edge == .Some(true)
+    for x in [60.0f32, 400.0, 900.0] {
+        w.input_with(mut a, .Move { x: 254.0, y: 400.0 }, draw, act)
+        w.input_with(mut a, .Move { x, y: 400.0 }, draw, act)
+        assert a.edge is .None
+    }
+    // From one edge to the other, and out after a drag that ends off the edge.
+    w.input_with(mut a, .Move { x: 254.0, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Move { x: SIDE_W + GRIP + PANEL_W + 4.0, y: 400.0 }, draw, act)
+    assert a.edge == .Some(false)
+    w.input_with(mut a, .Move { x: 254.0, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Down { x: 254.0, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Move { x: 40.0, y: 400.0 }, draw, act)
+    w.input_with(mut a, .Up { x: 40.0, y: 400.0 }, draw, act)
+    show(a, mut w)
+    w.input_with(mut a, .Move { x: 60.0, y: 400.0 }, draw, act)
+    assert a.edge is .None && a.sizing is .None
+}

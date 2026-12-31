@@ -1,0 +1,30 @@
+/// Finds every git working tree under a root folder, the root included (port of `RepoScanner`).
+namespace sightline
+
+priv fn skipped(name: str) -> bool {
+    match name {
+        "node_modules" | "vendor" | "dist" | "build" | "coverage" | "Pods" | "DerivedData" | "__pycache__" | "venv" | "target" => true
+        _ => name.starts_with(".") || name.ends_with(".app")
+    }
+}
+
+pub fn scan_repos(root: str) -> Vec<Repo> needs { std.sys.Fs } {
+    let repos: Vec<Repo> = []
+    let top = std.sys.Fs.resolve(root) ?? root.clone()
+    walk_dir(top, "", 0, mut repos)
+    repos.sort_by { a, b =>
+        if a.rel.is_empty() { .Less } else if b.rel.is_empty() { .Greater } else { natural_cmp(a.rel, b.rel) }
+    }
+    repos
+}
+
+priv fn walk_dir(path: str, rel: str, depth: u64, mut repos: Vec<Repo>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) ?? []
+    // `.git` is a directory normally, a file for worktrees and submodules.
+    for e in entries { if e.name == ".git" { repos.push(Repo { path: path.clone(), rel: rel.clone() }) } }
+    if depth >= 6 { return }
+    for e in entries {
+        if !(e.kind is .Dir) || e.hidden || skipped(e.name) { continue }
+        walk_dir("${path}/${e.name}", if rel.is_empty() { e.name.clone() } else { "${rel}/${e.name}" }, depth + 1, mut repos)
+    }
+}
