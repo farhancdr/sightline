@@ -1,0 +1,56 @@
+/// The folders opened before (⌃R): remembering them, and opening one here or in a window of its own.
+namespace sightline
+
+const MAX_FOLDERS: u64 = 30
+
+/// A folder to open. `Desk` does it, as another window may already show it.
+pub struct FolderPick { pub path: str, pub beside: bool }
+
+/// Puts the open folder at the top of the list.
+pub fn App.note_folder(mut a: App) {
+    if a.root.is_empty() || (!a.set.folders.is_empty() && a.set.folders[0] == a.root) { return }
+    let list: Vec<str> = [a.root.clone()]
+    for p in a.set.folders { if p != a.root && list.len() < MAX_FOLDERS { list.push(p.clone()) } }
+    a.set.folders = move list
+    a.set_dirty = true
+}
+
+/// What ⌃R lists, newest first: not the folder that is open, nor those that aren't on disk now (a drive may come back).
+/// Every typed word must be in the path; folders with a match in their name go first.
+pub fn App.folder_rows(a: App) -> Vec<str> {
+    let words: Vec<str> = [w.clone() for w in std.text.ascii_lower_str(a.query.trim()).split(" ") if !w.is_empty()]
+    let named: Vec<str> = []
+    let others: Vec<str> = []
+    for p in a.set.folders {
+        if p == a.root || a.gone.contains(p) { continue }
+        let path = std.text.ascii_lower_str(a.tilde(p))
+        let name = std.text.ascii_lower_str(base_name(p))
+        if words.find_index({ w => !path.contains(w) }) is .Some(_) { continue }
+        if words.find_index({ w => !name.contains(w) }) is .None { named.push(p.clone()) } else { others.push(p.clone()) }
+    }
+    for p in others { named.push(p.clone()) }
+    named
+}
+
+/// `~/work` for a folder in the home folder.
+pub fn App.tilde(a: App, path: str) -> str {
+    if !a.home.is_empty() && path.starts_with("${a.home}/") { "~${path[a.home.len()..path.len()]}" } else { path.clone() }
+}
+
+pub fn App.pick_folder(mut a: App, at: u64, beside: bool) {
+    let rows = a.folder_rows()
+    if a.overlay != .Folders || at >= rows.len() { return }
+    a.update(.Dismiss)
+    a.go = .Some(FolderPick { path: rows[at].clone(), beside })
+}
+
+/// Takes a folder off the list; nothing happens to the folder itself.
+pub fn App.forget_folder(mut a: App, at: u64) {
+    let rows = a.folder_rows()
+    if at >= rows.len() { return }
+    a.set.folders = [p.clone() for p in a.set.folders if p != rows[at]]
+    a.set_dirty = true
+    if a.pick > 0 && a.pick + 1 >= rows.len() { a.pick -= 1 }
+    a.focus = .Query
+    a.focused = .None
+}

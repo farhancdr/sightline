@@ -1,0 +1,50 @@
+/// What `mac_ui.m` offers, and the clicks it queues.
+namespace sightline
+
+/// `mac_ui.m`. Main thread only.
+pub extern service MacUi {
+    /// Sets up window `win` and keeps its toolbar and subtitle current; the front one's items also fill the menu bar.
+    fn show(wake: i32, win: u64, front: i32, items: [u8], subtitle: [u8]) -> i32 = "sightline_ui_show"
+    fn raise(win: u64) = "sightline_ui_raise"
+    /// What was clicked: the item's id, and the window's number in the upper half. 0 for nothing.
+    fn next() -> i64 = "sightline_ui_next"
+    fn popup(items: [u8]) -> i32 = "sightline_ui_popup"
+    fn dark() -> i32 = "sightline_ui_dark"
+    fn beep() = "sightline_ui_beep"
+    /// Starts drawing a Mermaid diagram; answers its ticket.
+    fn diagram(source: [u8], dark: i32) -> i32 = "sightline_ui_diagram"
+    /// A diagram that is done: its ticket, negative when it can't be drawn, 0 for none.
+    fn diagram_done() -> i32 = "sightline_ui_diagram_done"
+    /// Screen refreshes since the last call, and frames shown so far; only for `--glide`.
+    fn ticks() -> i32 = "sightline_ui_ticks"
+    fn shown() -> i32 = "sightline_ui_shown"
+    /// Gives the pages of a buffer back to macOS: its contents are gone after this.
+    fn forget(mut bytes: [u8]) = "sightline_ui_forget"
+}
+
+/// Right-click menu items have ids from here on, and shortcuts add `BY_KEY`; `mac_ui.m` has the same number.
+priv const POPUP: u64 = 1000
+
+priv const BY_KEY: u64 = 1_048_576
+priv const WIN: u64 = 4_294_967_296
+
+/// Does what was clicked in the menu bar, the toolbar or a right-click menu.
+priv fn run_menus(mut d: Desk) needs { MacUi } {
+    loop {
+        let got = MacUi.next()
+        if got <= 0 { return }
+        let by_key = got.to_u64() % WIN >= BY_KEY
+        let id = got.to_u64() % BY_KEY
+        let win = if id >= POPUP { d.popup_of } else if d.ix(got.to_u64() / WIN) is .Some(_) { got.to_u64() / WIN } else { d.front }
+        let .Some(i) = d.ix(win) else { continue }
+        let from = if id >= POPUP { std.mem.replace(mut d.popup, []) } else { d.wins[i].app.menu_items() }
+        let at = if id >= POPUP { id - POPUP } else { id - 1 }
+        match move (try from.remove(at)) {
+            .Ok(m) => {
+                // ⇧⌘L is Pull in the menu, but "all occurrences" while typing in the editor.
+                if by_key && d.wins[i].app.typing && m.msg is .Sync(1) { d.update(win, .InEditor(.AllOccurrences)) } else { d.update(win, move m.msg) }
+            }
+            .Err(_) => ()
+        }
+    }
+}

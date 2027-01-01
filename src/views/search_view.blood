@@ -1,0 +1,142 @@
+/// Search in files: its fields and the results.
+namespace sightline
+
+pub fn App.search_top(a: App) -> f32 { 8.0 + 30.0 + 7.0 + 24.0 + 6.0 + 20.0 + 4.0 + (if a.find.filters { 92.0 } else { 0.0 }) }
+
+/// "Aa", "ab" or ".*" inside the search box.
+priv fn option(a: App, mut v: ui.View<Msg>, key: str, label: str, help: str, on: bool, move msg: Msg) {
+    let l = a.light
+    let st = v.style(ui.Style { radius: 4.0, bg: .Some(rgba(l, ACCENT, if on { 0.15 } else { 0.0 })), border_w: 1.0, border: .Some(rgba(l, ACCENT, if on { 0.6 } else { 0.0 })), hover_bg: .Some(rgba(l, if on { ACCENT } else { MUTED }, 0.22)) })
+    v.row(key, ui.Box { w: fixed(22.0), h: fixed(18.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        if key == "word" { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, 14.5, 12.0, 1.0), fill: rgb(l, if on { ACCENT } else { MUTED }) }) }
+        v.text("t", label, text_style(l, mut v, 11.0, ui.FACE_MONO, if on { ACCENT } else { MUTED }))
+        v.describe_label(help)
+    }
+    v.on_click(move msg)
+    tip_on(a, mut v, help)
+}
+
+priv fn filter_field(a: App, l: bool, mut v: ui.View<Msg>, key: str, title: str, hint: str, text: str, include: bool) {
+    v.col("${key}b", ui.Box { gap: 2.0, h: fixed(42.0) }) { mut v =>
+        v.text("t", title, text_style(l, mut v, 10.0, ui.FACE_REGULAR, MUTED))
+        v.field(key, hint, text, ui.FieldSpec { h: fixed(26.0), style: field_style(l, mut v, text) }) { move t => if include { Msg.Search(.Include(move t)) } else { Msg.Search(.Exclude(move t)) } }
+        v.on_key(.Enter, ui.Mods {}, .Search(.Run))
+    }
+}
+
+pub fn search_panel(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let s = a.find
+    let top = a.search_top()
+    let repo = match a.repo { .Some(r) => a.repos[r].name(), .None => "this repo" }
+    v.col("search", ui.Box { h: fixed(top), gap: 7.0, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        let on = a.focus == .Search
+        v.row("box", ui.Box { h: fixed(30.0), gap: 2.0, align: .Center, pad: ui.Insets { left: 6.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgb(l, CANVAS)), radius: 6.0, border_w: if on { 1.5 } else { 1.0 }, border: .Some(rgb(l, if on { ACCENT } else { BORDER })), clip_children: true }) }) { mut v =>
+            symbol(l, mut v, "i", "magnifyingglass", 16.0, 11.0, MUTED)
+            let inner = v.style(ui.Style { bg: .Some(rgba(l, CANVAS, 0.0)), color: .Some(rgb(l, if s.spec.text.is_empty() { MUTED } else { TEXT })), caret_ink: .Some(rgb(l, TEXT)), font: ui.Font.sized(12.0, ui.FACE_REGULAR), pad: ui.Insets.xy(4.0, 0.0) })
+            v.field("q", "Search (⇧⌘F)", s.spec.text, ui.FieldSpec { h: fixed(26.0), style: inner }) { move t => Msg.Search(.Text(move t)) }
+            v.on_key(.Enter, ui.Mods {}, .Search(.Run))
+            option(a, mut v, "case", "Aa", "Match Case", s.spec.case, .Search(.Case))
+            option(a, mut v, "word", "ab", "Match Whole Word", s.spec.word, .Search(.Word))
+            option(a, mut v, "regex", ".*", "Use Regular Expression", s.spec.regex, .Search(.Regex))
+            let set = !s.spec.include.is_empty() || s.spec.exclude != "node_modules, dist"
+            icon_button(a, mut v, "more", "ellipsis", "Files to include / exclude", if set { ACCENT } else { MUTED }, .Search(.Filters), 20.0, 11.0)
+        }
+        v.row("scope", ui.Box { h: fixed(24.0), gap: 2.0, style: v.style(ui.Style { radius: 6.0, bg: .Some(rgba(l, MUTED, 0.12)), pad: ui.Insets.all(2.0) }) }) { mut v =>
+            for all in [false, true] {
+                let mine = s.everywhere == all
+                v.row(if all { "all" } else { "one" }, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.5, bg: .Some(rgba(l, CANVAS, if mine { 1.0 } else { 0.0 })), hover_bg: .Some(if mine { rgb(l, CANVAS) } else { rgba(l, MUTED, 0.12) }) }) }) { mut v =>
+                    v.text("t", if all { "All repos" } else { "This repo" }, text_style(l, mut v, 11.5, if mine { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if mine { TEXT } else { MUTED }))
+                }
+                v.on_click(if mine { .Poll } else { .Search(.Everywhere) })
+                tip_on(a, mut v, if all { "Search every repo under the root" } else { "Search $repo only" })
+            }
+        }
+        if s.filters {
+            v.col("filters", ui.Box { h: fixed(85.0), gap: 1.0 }) { mut v =>
+                filter_field(a, l, mut v, "in", "files to include", "e.g. *.ts, services/**", s.spec.include, true)
+                filter_field(a, l, mut v, "ex", "files to exclude", "e.g. *.spec.ts, dist/**", s.spec.exclude, false)
+            }
+        }
+        v.row("status", ui.Box { h: fixed(20.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            let tail = if s.everywhere { "" } else { " in $repo" }
+            if s.running { ui.kit.spinner(mut v, "busy", 12.0, rgb(l, MUTED)) } else if !s.error.is_empty() { symbol(l, mut v, "bad", "exclamationmark.triangle", 14.0, 11.0, DELETED) }
+            let full = s.total >= MAX_MATCHES
+            let text = if s.running { "Searching…" } else if !s.error.is_empty() { s.error.clone() } else if !s.ran { "" } else if s.total == 0 { "No results$tail" }
+                else { "${s.total}${if full { "+" } else { "" }} ${if s.total == 1 { "result" } else { "results" }} in ${s.files.len()} ${if s.files.len() == 1 { "file" } else { "files" }}$tail${if full { " (showing the first $MAX_MATCHES)" } else { "" }}" }
+            line(l, mut v, "count", text, 11.0, if full { MODIFIED } else { MUTED })
+            if !s.files.is_empty() {
+                let some = false
+                for m in s.files { if m.folded { some = true } }
+                icon_button(a, mut v, "fold", if some { "rectangle.expand.vertical" } else { "rectangle.compress.vertical" }, if some { "Expand all" } else { "Collapse all" }, MUTED, .Search(.FoldAll), 22.0, 12.0)
+            }
+        }
+    }
+    search_hits(a, l, mut v, h - top)
+}
+
+priv fn search_hits(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+    let s = a.find
+    let rows = s.rows()
+    let w = a.set.panel_w
+    let scroll = clamp_scroll(s.scroll, rows.len().to_f32() * MATCH_ROW, view)
+    v.col("hits", ui.Box { w: fixed(w), h: fixed(view), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let first = (scroll / MATCH_ROW).to_u64()
+        let end = std.num.min(rows.len(), first + (view / MATCH_ROW).to_u64() + 2)
+        v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * MATCH_ROW - scroll, sticky: .None, count: rows.len() }) { mut v =>
+            for i in first..end {
+                let here = a.hover == .Hit(i)
+                let on = match rows[i] { .Hit { file, hit } => s.open == .Some((file, hit)), .File(_) => false }
+                let fill = rgba(l, if on { ACCENT } else { MUTED }, if on { 0.28 } else if here { 0.10 } else { 0.0 })
+                v.row_ix(i, ui.Box { w: .Fill, h: fixed(MATCH_ROW), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(fill), clip_children: true }) }) { mut v =>
+                        match rows[i] {
+                            .File(f) => hit_file(a, l, mut v, s.files[f], w)
+                            .Hit { file, hit } => hit_line(l, mut v, s.files[file].hits[hit])
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move ev =>
+        let row = std.f32.max((ev.y + scroll) / MATCH_ROW, 0.0).to_u64()
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(.Search(.Scroll { dy, view }))
+            .Down { button: .Left, .. } => .Send(.Search(.Open(row)))
+            .Move => { let spot: Spot = if row < rows.len() { .Hit(row) } else { .None }; if a.hover == spot { .Pass } else { .Send(.Hover { spot, text: "", x: 0.0, y: 0.0 }) } }
+            .Leave => if a.hover is .Hit(_) { .Send(.Hover { spot: .None, text: "", x: 0.0, y: 0.0 }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn hit_file(a: App, l: bool, mut v: ui.View<Msg>, m: FileMatches, w: f32) {
+    symbol(l, mut v, "fold", if m.folded { "chevron.right" } else { "chevron.down" }, 11.0, 8.5, MUTED)
+    symbol(l, mut v, "type", file_icon(m.path), 16.0, 11.0, MUTED)
+    let bold = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let small = ui.Font.sized(10.5, ui.FACE_REGULAR)
+    let room = w - 22.0 - 47.0 - 34.0
+    let name = cut(mut v, base_name(m.path), bold, room, true)
+    v.text("n", name, text_style(l, mut v, 12.0, ui.FACE_MEDIUM, TEXT))
+    let d = dir_name(m.path)
+    let inside = if d.is_empty() { "" } else { d[0..d.len() - 1].clone() }
+    let folder = if a.find.everywhere && m.repo < a.repos.len() { if inside.is_empty() { a.repos[m.repo].rel.clone() } else { "${a.repos[m.repo].rel}/$inside" } } else { inside }
+    let left = room - v.measure_text(name, bold) - 6.0
+    let shown = if left < 16.0 { "" } else { cut(mut v, folder, small, left) }
+    line(l, mut v, "d", shown, 10.5, MUTED)
+    badge(l, mut v, "c", "${m.hits.len()}", MUTED)
+}
+
+priv fn hit_line(l: bool, mut v: ui.View<Msg>, m: Match) {
+    v.row("no", ui.Box { w: fixed(38.0), h: fixed(16.0) }) { mut v => let _ = v.paint_text("${m.line}", ui.PaintText { at: ui.Rect.new(0.0, 0.5, 38.0, 15.0), color: rgb(l, MUTED), font: ui.Font.aligned(10.0, ui.FACE_MONO, .Right) }) }
+    v.row("t", ui.Box { w: .Fill, h: fixed(17.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let mono = ui.Font.sized(11.5, ui.FACE_MONO)
+        let cw = v.measure_text("0000000000", mono) / 10.0
+        for p in m.spans {
+            let from = column_at(m.text, 0, p.at, 0)
+            let to = column_at(m.text, p.at, p.at + p.len, from)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from.to_f32() * cw, 0.5, (to - from).to_f32() * cw, 16.0), fill: rgba(l, MODIFIED, 0.35), radius: 2.0 })
+        }
+        let _ = v.paint_text(push_tabs_expanded(m.text), ui.PaintText { at: ui.Rect.new(0.0, 0.5, 3000.0, 16.0), color: rgb(l, TEXT), font: mono })
+    }
+}

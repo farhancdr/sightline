@@ -1,0 +1,371 @@
+/// Places the blocks of a Markdown page: lines, tables, code and pictures.
+namespace sightline
+
+pub struct MdRun { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub text: str, pub face: u8, pub size: f32, pub color: u32, pub link: str = "", pub strike: bool = false
+    /// The line of source it belongs to: copied text breaks between two of them.
+    pub para: u64 = 0 }
+pub struct MdBox { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub color: u32, pub alpha: f32 = 1.0, pub radius: f32 = 0.0 }
+pub struct MdTask { pub x: f32, pub y: f32, pub line: u64, pub done: bool }
+pub struct MdPic { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub id: ui.ImageId, pub link: str = "", pub alt: str = "", pub key: str = "" }
+
+/// A picture on its way to the screen. `key` is a path, an address, or `mermaid|theme|source`.
+pub struct Pic { pub key: str, pub id: ui.ImageId = ui.ImageId { raw: 0u32 }, pub w: f32 = 0.0, pub h: f32 = 0.0, pub failed: bool = false, pub asked: bool = false, pub ticket: i32 = 0 }
+
+/// Decoded pixels, waiting to be uploaded.
+pub struct Pixels { pub key: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub tw: u64 = 0, pub th: u64 = 0, pub rgba: buf<u8> = std.buf.new<u8>() }
+
+pub struct MdPage {
+    pub path: str = "", pub rev: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0, pub scroll: f32 = 0.0
+    pub runs: Vec<MdRun> = [], pub boxes: Vec<MdBox> = [], pub tasks: Vec<MdTask> = []
+    /// Heading anchors and where they are.
+    pub anchors: Vec<(str, f32)> = []
+    pub pics: Vec<MdPic> = []
+    /// Every picture the page shows or waits for.
+    pub used: Vec<str> = []
+    pub light: bool = false
+    priv para: u64 = 0
+    /// Where a selection starts and ends, in points of the page.
+    pub from: MdPoint = MdPoint {}
+    pub to: MdPoint = MdPoint {}
+    pub press: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct MdPoint { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// What a page needs besides its blocks.
+pub struct MdPlace { pub dir: str = "", pub root: str = "", pub light: bool = false }
+
+/// The system face has no italic of its own here; `main` binds this slot to Helvetica Neue's.
+pub const ITALIC: u8 = 17
+
+pub const BOLD_ITALIC: u8 = 18
+pub const MD_WIDTH: f32 = 836.0
+priv const MD_PAD: f32 = 32.0
+priv const MD_LINE: f32 = 22.0
+priv const MD_BOX: f32 = 13.0
+
+/// GitHub's anchor for a heading.
+pub fn anchor_of(title: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..title.len() {
+        let c = title.byte(i)
+        if c >= 'A' && c <= 'Z' { out.push(c + 32) } else if is_word_byte(c) || c == '-' || c >= 128 { out.push(c) } else if c == ' ' { out.push('-') }
+    }
+    text_of(out)
+}
+
+/// The start of the line being filled, in each list of the page.
+@derive(Copy)
+priv struct LineStart { run: u64, box: u64, pic: u64 }
+
+priv fn MdPage.line_start(g: MdPage) -> LineStart { LineStart { run: g.runs.len(), box: g.boxes.len(), pic: g.pics.len() } }
+
+/// A full line: aligned, and its text set on the bottom when a picture made it taller.
+priv fn end_line(mut g: MdPage, s: LineStart, top: f32, tall: f32, line_h: f32, room: f32, align: md.Align) {
+    let by = match align { .Right => room, .Center => room / 2.0, _ => 0.0 }
+    let dx = std.f32.max(by, 0.0)
+    let dy = tall - line_h
+    for i in s.run..g.runs.len() { g.runs[i].x += dx; g.runs[i].y += dy }
+    for i in s.box..g.boxes.len() { g.boxes[i].x += dx; g.boxes[i].y += dy }
+    for i in s.pic..g.pics.len() { g.pics[i].x += dx; g.pics[i].y = top + tall - g.pics[i].h - 2.0 }
+}
+
+pub fn face_of(p: MdPiece, heavy: bool) -> u8 {
+    if p.code { ui.FACE_MONO } else if heavy || p.bold { if p.italic { BOLD_ITALIC } else { ui.FACE_SEMIBOLD } } else if p.italic { ITALIC } else { ui.FACE_REGULAR }
+}
+
+/// Space around inline code, on each side.
+priv const CODE_PAD: f32 = 5.0
+
+/// Wraps `pieces` into `width` from (x, y); answers the height used.
+priv fn flow(mut g: MdPage, pieces: Vec<MdPiece>, x: f32, y: f32, width: f32, size: f32, line_h: f32, heavy: bool, color: u32, align: md.Align, place: MdPlace, pics: Vec<Pic>, measure: |str, u8, f32| -> f32) -> f32 {
+    let at: f32 = 0.0
+    let top: f32 = y
+    let tall = line_h
+    let start = g.line_start()
+    g.para += 1
+    for pi in 0..pieces.len() {
+        let p = pieces[pi]
+        let face = face_of(p, heavy)
+        let pt = if p.code { size * 0.88 } else { size }
+        if p.hard { end_line(mut g, start, top, tall, line_h, width - at, align); at = 0.0; top += tall; tall = line_h; start = g.line_start(); g.para += 1; continue }
+        let words = p.text.clone()
+        if p.image {
+            let key = picture_key(p.src, place)
+            if !key.is_empty() && !g.used.contains(key) { g.used.push(key.clone()) }
+            if ready(pics, key) is .Some(i) {
+                let own = pics[i].w
+                let w = std.f32.min(if p.wide > 0.0 { p.wide } else if p.wide < 0.0 { width * p.wide / -100.0 } else { own }, width)
+                let h = pics[i].h * w / std.f32.max(own, 1.0)
+                if at > 0.0 && at + w > width { end_line(mut g, start, top, tall, line_h, width - at, align); at = 0.0; top += tall; tall = line_h; start = g.line_start() }
+                g.pics.push(MdPic { x: x + at, y: top, w, h, id: pics[i].id, link: p.link.clone(), alt: p.text.clone(), key: key.clone() })
+                at += w + 4.0
+                tall = std.f32.max(tall, h + 6.0)
+                continue
+            }
+            // Not here yet, or not at all: what it shows, in words.
+            words = "🖼 ${if p.text.is_empty() { base_name(p.src) } else { p.text.clone() }} "
+        }
+        if words.is_empty() { continue }
+        let pad = if p.code { CODE_PAD } else { 0.0 }
+        at += pad
+        // A run is as many words as fit; words keep the space after them.
+        let from: u64 = 0
+        let end: u64 = 0
+        let run_w: f32 = 0.0
+        while end < words.len() {
+            let next = end
+            while next < words.len() && words.byte(next) != ' ' { next += 1 }
+            while next < words.len() && words.byte(next) == ' ' { next += 1 }
+            let whole = measure(words[from..next].trim_end(), face, pt) + (if next == words.len() && words.byte(next - 1) != ' ' { glued(pieces, pi + 1, size, heavy, measure) } else { 0.0 })
+            if at + whole > width && at + run_w > pad {
+                if end > from { put(mut g, p, words[from..end].clone(), x + at, top, run_w, line_h, face, pt, color) }
+                end_line(mut g, start, top, tall, line_h, width - at - run_w, align)
+                at = pad
+                top += tall
+                tall = line_h
+                start = g.line_start()
+                from = end
+                run_w = 0.0
+                continue
+            }
+            if at + measure(words[from..next].trim_end(), face, pt) > width {
+                // One word longer than the line, like a path: it breaks where the line ends.
+                let k = from + 1
+                while k < next && (words.byte(k) & 0xC0 == 0x80 || at + measure(words[from..k].clone(), face, pt) <= width) { k += 1 }
+                k = std.num.max(k - 1, from + 1)
+                while k < next && words.byte(k) & 0xC0 == 0x80 { k += 1 }
+                if k < words[from..next].trim_end().len() + from {
+                    let w = measure(words[from..k].clone(), face, pt)
+                    put(mut g, p, words[from..k].clone(), x + at, top, w, line_h, face, pt, color)
+                    end_line(mut g, start, top, tall, line_h, width - at - w, align)
+                    at = pad
+                    top += tall
+                    tall = line_h
+                    start = g.line_start()
+                    from = k
+                    end = k
+                    continue
+                }
+            }
+            run_w = measure(words[from..next].clone(), face, pt)
+            end = next
+        }
+        if end > from { put(mut g, p, words[from..end].clone(), x + at, top, run_w, line_h, face, pt, color); at += run_w }
+        at += pad
+    }
+    end_line(mut g, start, top, tall, line_h, width - at, align)
+    top + tall - y
+}
+
+/// The width of what follows a word without a space, like the full stop after **bold**: a line never breaks there.
+priv fn glued(pieces: Vec<MdPiece>, from: u64, size: f32, heavy: bool, measure: |str, u8, f32| -> f32) -> f32 {
+    let w: f32 = 0.0
+    for i in from..pieces.len() {
+        let p = pieces[i]
+        if p.hard || p.image || p.text.is_empty() || p.text.byte(0) == ' ' { return w }
+        let end: u64 = 0
+        while end < p.text.len() && p.text.byte(end) != ' ' { end += 1 }
+        w += measure(p.text[0..end].clone(), face_of(p, heavy), if p.code { size * 0.88 } else { size }) + (if p.code { CODE_PAD * 2.0 } else { 0.0 })
+        if end < p.text.len() { return w }
+    }
+    w
+}
+
+priv fn put(mut g: MdPage, p: MdPiece, move text: str, x: f32, y: f32, w: f32, h: f32, face: u8, size: f32, color: u32) {
+    if p.code { let tall = size * 1.25 + 5.0; g.boxes.push(MdBox { x: x - 4.0, y: y + (h - tall) / 2.0, w: w + 8.0, h: tall, color: MUTED, alpha: 0.2, radius: 5.0 }) }
+    let ink = if !p.link.is_empty() { ACCENT } else if p.image { MUTED } else { color }
+    g.runs.push(MdRun { x, y, w, h, text, face, size, color: ink, link: p.link.clone(), strike: p.strike, para: g.para })
+}
+
+pub fn ready(pics: Vec<Pic>, key: str) -> Option<u64> {
+    for i in 0..pics.len() { if pics[i].key == key && !pics[i].id.is_none() { return .Some(i) } }
+    .None
+}
+
+/// Where an image is: an address, or a file next to the page (`/…` is from the repo's top).
+pub fn picture_key(src: str, place: MdPlace) -> str {
+    if src.is_empty() || src.starts_with("data:") { return "" }
+    if src.starts_with("https://") || src.starts_with("http://") { return src.clone() }
+    let bare = src.split("#")[0].split("?")[0].replace("%20", " ")
+    if bare.starts_with("/") { "${place.root}$bare" } else { std.path.normalize("${place.dir}$bare") }
+}
+
+pub fn md_layout(blocks: Vec<MdBlock>, view_w: f32, place: MdPlace, pics: Vec<Pic>, measure: |str, u8, f32| -> f32) -> MdPage {
+    let g = MdPage { w: view_w, light: place.light }
+    let full = std.f32.max(std.f32.min(view_w - MD_PAD * 2.0, MD_WIDTH), 120.0)
+    let left = std.f32.max((view_w - full) / 2.0, MD_PAD)
+    let y: f32 = 24.0
+    let mono = measure("0000000000", ui.FACE_MONO, 12.0) / 10.0
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        let inset = b.depth.to_f32() * 24.0 + b.quotes.len().to_f32() * 16.0
+        let x = left + inset
+        let width = std.f32.max(full - inset, 60.0)
+        let top = y
+        if !b.marker.is_empty() {
+            if b.task > 0 { g.tasks.push(MdTask { x: x - 20.0, y: y + (MD_LINE - MD_BOX) / 2.0, line: b.task, done: b.done }) }
+            else {
+                let w = measure(b.marker, ui.FACE_REGULAR, 14.0)
+                // Copied together with its text, which is the next paragraph.
+                g.runs.push(MdRun { x: x - 8.0 - w, y, w, h: MD_LINE, text: "${b.marker} ", face: ui.FACE_REGULAR, size: 14.0, color: MUTED, para: g.para + 1 })
+            }
+        }
+        let gap: f32 = 14.0
+        match b.kind {
+            .Text => {
+                y += flow(mut g, b.cells[0], x, y, width, 14.0, MD_LINE, false, if !b.quotes.is_empty() { MUTED } else { TEXT }, if b.center { .Center } else { .None }, place, pics, measure)
+                // Items of a tight list sit close together; another list after it does not.
+                if b.tight && i + 1 < blocks.len() && blocks[i + 1].depth > 0 && !(blocks[i + 1].fresh && blocks[i + 1].depth <= b.depth) { gap = 4.0 }
+            }
+            .Heading(n) => {
+                if i > 0 { y += 10.0 }
+                let size: f32 = match n { 1 => 28.0, 2 => 21.0, 3 => 17.5, 4 => 14.0, 5 => 12.5, _ => 12.0 }
+                let title = ""
+                for p in b.cells[0] { title.push(p.text) }
+                g.anchors.push((anchor_of(title), y))
+                y += flow(mut g, b.cells[0], x, y, width, size, size * 1.35, true, if n == 6 { MUTED } else { TEXT }, if b.center { .Center } else { .None }, place, pics, measure)
+                if n <= 2 { y += 6.0; g.boxes.push(MdBox { x, y, w: width, h: 1.0, color: BORDER }) }
+            }
+            .Rule => { y += 6.0; g.boxes.push(MdBox { x, y, w: width, h: 2.0, color: BORDER }); y += 8.0 }
+            .Code { lang } => {
+                let drawn = false
+                let failed = false
+                if std.text.ascii_lower_str(lang) == "mermaid" {
+                    let key = "mermaid|${if place.light { "light" } else { "dark" }}|${b.raw}"
+                    if !g.used.contains(key) { g.used.push(key.clone()) }
+                    if ready(pics, key) is .Some(k) {
+                        let w = std.f32.min(pics[k].w, width)
+                        let h = pics[k].h * w / std.f32.max(pics[k].w, 1.0)
+                        g.pics.push(MdPic { x: x + (width - w) / 2.0, y, w, h, id: pics[k].id, alt: "Diagram", key: key.clone() })
+                        y += h
+                        drawn = true
+                    } else { for p in pics { if p.key == key && p.failed { failed = true } } }
+                }
+                if !drawn { y += code_box(mut g, lang, b.raw, x, y, width, mono, failed) }
+            }
+            .Table { cols, align } => y += table(mut g, b.cells, cols, align, x, y, width, place, pics, measure)
+        }
+        for q in 0..b.quotes.len() { g.boxes.push(MdBox { x: left + b.quotes[q].to_f32() * 24.0 + q.to_f32() * 16.0, y: top, w: 3.0, h: y - top + (if i + 1 < blocks.len() && blocks[i + 1].quotes.len() > q { gap } else { 0.0 }), color: BORDER }) }
+        y += gap
+    }
+    g.h = y + 24.0
+    g
+}
+
+/// Colored code; lines longer than the box go on in the next row.
+priv fn code_box(mut g: MdPage, lang: str, raw: str, x: f32, y: f32, width: f32, mono: f32, failed: bool) -> f32 {
+    let e = Edit.open("x.$lang", raw)
+    // The last line is what follows the final line break.
+    let n = std.num.max(e.lines.len(), 2) - 1
+    let fit = std.num.max(((width - 26.0) / std.f32.max(mono, 1.0)).to_u64(), 10)
+    let back = g.boxes.len()
+    g.boxes.push(MdBox { x, y, w: width, h: 0.0, color: MUTED, alpha: 0.12, radius: 6.0 })
+    let ry = y + 12.0
+    for r in 0..n {
+        let t = e.slice(e.lines[r], e.line_end(r))
+        let spans = e.spans_of(r)
+        let starts = row_starts(push_tabs_expanded(text_of(t)), fit)
+        g.para += 1
+        // Text between two colored spans is painted too: a line is copied as it is.
+        let at: u64 = 0
+        for s in spans {
+            if s.end > t.len() || s.start < at { continue }
+            if s.start > at { code_run(mut g, t, at, s.start, x + 13.0, ry, TEXT, mono, starts) }
+            code_run(mut g, t, s.start, s.end, x + 13.0, ry, tone_color(s.tone), mono, starts)
+            at = s.end
+        }
+        if at < t.len() || t.len() == 0 { code_run(mut g, t, at, t.len(), x + 13.0, ry, TEXT, mono, starts) }
+        ry += ROW * starts.len().to_f32()
+    }
+    let h = ry + 12.0 - y
+    g.boxes[back].h = h
+    if failed { g.boxes.push(MdBox { x, y, w: 3.0, h, color: DELETED }) }
+    h
+}
+
+/// The columns at which the rows of a wrapped code line start: after a space where there is one in the row's second half.
+pub fn row_starts(text: str, fit: u64) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let row: u64 = 0
+    let space: u64 = 0
+    let col: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) & 0xC0 == 0x80 { continue }
+        if col - row == fit {
+            row = if space > row + fit / 2 { space } else { col }
+            starts.push(row)
+        }
+        col += 1
+        if text.byte(i) == ' ' { space = col }
+    }
+    starts
+}
+
+priv fn code_run(mut g: MdPage, t: [u8], from: u64, to: u64, x: f32, y: f32, color: u32, cw: f32, starts: Vec<u64>) {
+    let col = column_at(t, 0, from, 0)
+    let text = push_tabs_expanded(text_of(t[from..to]))
+    let at: u64 = 0
+    let row: u64 = 0
+    loop {
+        while row + 1 < starts.len() && starts[row + 1] <= col { row += 1 }
+        // As many characters as this row still takes.
+        let end = at
+        let n: u64 = 0
+        while end < text.len() && (row + 1 >= starts.len() || col + n < starts[row + 1]) { end += 1; while end < text.len() && text.byte(end) & 0xC0 == 0x80 { end += 1 }; n += 1 }
+        g.runs.push(MdRun { x: x + (col - starts[row]).to_f32() * cw, y: y + row.to_f32() * ROW, w: n.to_f32() * cw, h: ROW, text: text[at..end].clone(), face: ui.FACE_MONO, size: 12.0, color, para: g.para })
+        col += n
+        at = end
+        if at >= text.len() { return }
+    }
+}
+
+priv fn table(mut g: MdPage, cells: Vec<Vec<MdPiece>>, cols: u64, align: Vec<md.Align>, x: f32, y: f32, width: f32, place: MdPlace, pics: Vec<Pic>, measure: |str, u8, f32| -> f32) -> f32 {
+    if cols == 0 { return 0.0 }
+    // What each column would like, and its longest word: the least it can do with.
+    let wide: Vec<f32> = [40.0 for _ in 0..cols]
+    let least: Vec<f32> = [40.0 for _ in 0..cols]
+    for i in 0..cells.len() {
+        let w: f32 = 0.0
+        let row: f32 = 0.0
+        for p in cells[i] {
+            if p.hard { row = std.f32.max(row, w); w = 0.0; continue }
+            let face = face_of(p, false)
+            let pt: f32 = if p.code { 11.9 } else { 13.5 }
+            if p.image { if ready(pics, picture_key(p.src, place)) is .Some(k) { w += (if p.wide > 0.0 { p.wide } else { pics[k].w }) + 4.0; continue } }
+            w += measure(p.text, face, pt) + (if p.code { CODE_PAD * 2.0 } else { 0.0 })
+            for word in p.text.split(" ") { least[i % cols] = std.f32.max(least[i % cols], std.f32.min(measure(word, face, pt) + (if p.code { CODE_PAD * 2.0 } else { 0.0 }) + 26.0, 150.0)) }
+        }
+        wide[i % cols] = std.f32.max(wide[i % cols], std.f32.max(row, w) + 26.0)
+    }
+    let sum: f32 = 0.0
+    let floor: f32 = 0.0
+    for c in 0..cols { least[c] = std.f32.min(least[c], wide[c]); sum += wide[c]; floor += least[c] }
+    if sum > width {
+        // Columns give up room in proportion to what they have beyond their longest word.
+        if floor >= width { for c in 0..cols { wide[c] = std.f32.max(least[c] * width / floor, 30.0) } }
+        else { let part = (width - floor) / std.f32.max(sum - floor, 1.0); for c in 0..cols { wide[c] = least[c] + (wide[c] - least[c]) * part } }
+    }
+    let total: f32 = 0.0
+    for w in wide { total += w }
+    let top = y
+    for r in 0..cells.len() / cols {
+        let tall = MD_LINE
+        let cx = x
+        let back = g.boxes.len()
+        if r == 0 || r % 2 == 0 { g.boxes.push(MdBox { x, y: top, w: total, h: 0.0, color: MUTED, alpha: if r == 0 { 0.16 } else { 0.06 } }) }
+        for c in 0..cols {
+            let h = flow(mut g, cells[r * cols + c], cx + 12.0, top + 5.0, std.f32.max(wide[c] - 24.0, 8.0), 13.5, MD_LINE, false, TEXT, align[c], place, pics, measure)
+            tall = std.f32.max(tall, h)
+            cx += wide[c]
+        }
+        if back < g.boxes.len() && g.boxes[back].h == 0.0 { g.boxes[back].h = tall + 10.0 }
+        g.boxes.push(MdBox { x, y: top, w: total, h: 1.0, color: BORDER })
+        top += tall + 10.0
+    }
+    g.boxes.push(MdBox { x, y: top, w: total, h: 1.0, color: BORDER })
+    let lx = x
+    for c in 0..cols + 1 { g.boxes.push(MdBox { x: lx, y, w: 1.0, h: top - y, color: BORDER }); if c < cols { lx += wide[c] } }
+    top - y
+}

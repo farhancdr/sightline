@@ -1,0 +1,74 @@
+/// Lines, chips, badges and list rows that the panels share.
+namespace sightline
+
+/// The rows of a list that show at `scroll`, and where the first one starts.
+fn visible(heights: Vec<f32>, scroll: f32, view: f32) -> ui.ListAt {
+    let n = heights.len()
+    let total: f32 = 0.0
+    for h in heights { total += h }
+    let y = 0.0 - clamp_scroll(scroll, total, view)
+    let first: u64 = 0
+    while first < n && y + heights[first] <= 0.0 { y += heights[first]; first += 1 }
+    let end = first
+    let bottom = y
+    while end < n && bottom < view { bottom += heights[end]; end += 1 }
+    ui.ListAt { first, end, anchor: first, top: y, sticky: .None, count: n }
+}
+
+/// One line of text that takes the room left in its row and is cut off at its edge, never wrapped.
+pub fn line(l: bool, mut v: ui.View<Msg>, key: str, text: str, size: f32, color: u32) {
+    let h = size * 1.4
+    v.row(key, ui.Box { w: .Fill, h: fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, 0.0, 4000.0, h), color: rgb(l, color), font: ui.Font.sized(size, ui.FACE_REGULAR) })
+    }
+}
+
+/// A small text button.
+pub fn chip(l: bool, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM), radius: 5.0, pad: ui.Insets.xy(7.0, 3.0)
+        color: .Some(rgb(l, if on { TEXT } else { MUTED })), bg: .Some(rgba(l, MUTED, if on { 0.25 } else { 0.0 }))
+        hover_bg: .Some(rgba(l, MUTED, 0.2))
+    })
+    v.button_box(key, label, .Hug, .Hug, st, move msg)
+}
+
+pub fn badge(l: bool, mut v: ui.View<Msg>, key: str, text: str, color: u32) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), radius: 7.0, pad: ui.Insets.xy(5.0, 1.0)
+        color: .Some(rgb(l, color)), bg: .Some(rgba(l, color, 0.16))
+    })
+    v.row(key, ui.Box { w: .Hug, style: st }) { mut v => v.text("t", text, text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, color)) }
+}
+
+pub fn note(l: bool, mut v: ui.View<Msg>, text: str, w: f32) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(rgb(l, MUTED)), pad: ui.Insets.xy(16.0, 28.0) })
+    v.text_box("note", text, fixed(w), .Hug, st)
+}
+
+@inline
+pub fn head_row(l: bool, mut v: ui.View<Msg>, ix: u64, body: |mut ui.View<Msg>| -> ()) {
+    v.row_ix(ix, ui.Box { w: .Fill, h: fixed(HEAD_ROW), align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }, body)
+}
+
+/// A clickable list row of exactly `h` points; the highlight is inset by `left` and 6 points on the right.
+@inline
+pub fn item_row(l: bool, mut v: ui.View<Msg>, ix: u64, h: f32, left: f32, on: bool, focused: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        radius: 6.0, bg: .Some(rgba(l, if focused { ACCENT } else { MUTED }, if on { 0.28 } else { 0.0 })), hover_bg: .Some(rgba(l, if on && focused { ACCENT } else { MUTED }, if on { 0.34 } else { 0.10 })), clip_children: true
+    })
+    v.col_ix(ix, ui.Box { w: .Fill, h: fixed(h), pad: ui.Insets { left, top: 1.0, right: 6.0, bottom: 1.0 } }) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets.xy(8.0, 0.0), style: st }, body)
+        v.on_click(move msg)
+    }
+}
+
+pub fn heading(l: bool, mut v: ui.View<Msg>, name: str) {
+    v.text_box("t", name, .Fill, .Hug, text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, MUTED))
+}
+
+/// Outlined so an empty field shows on the light theme too.
+pub fn field_style(l: bool, mut v: ui.View<Msg>, text: str, size: f32 = 12.0) -> ui.StyleId {
+    // An empty field shows its hint in this color, so it must not look typed.
+    v.style(ui.Style { bg: .Some(rgb(l, 0x0D1117)), color: .Some(rgb(l, if text.is_empty() { MUTED } else { TEXT })), caret_ink: .Some(rgb(l, TEXT)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 6.0, font: ui.Font.sized(size, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+}

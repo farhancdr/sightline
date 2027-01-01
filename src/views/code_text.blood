@@ -1,0 +1,48 @@
+/// Painting lines of code.
+namespace sightline
+
+/// Column of byte `at` in a monospaced line; tabs are 4 wide.
+pub fn column_at(t: [u8], from: u64, at: u64, start: u64) -> u64 {
+    let col = start
+    for i in from..at { if t[i] == '\t' { col += 4 } else if t[i] & 0xC0 != 0x80 { col += 1 } }
+    col
+}
+
+pub fn push_tabs_expanded(t: [u8]) -> str {
+    if std.bytes.find_byte_opt(t, '\t') is .None { return text_of(t) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in t { if c == '\t' { out.push_str("    ") } else { out.push_byte(c) } }
+    text_of(out.view_of())
+}
+
+pub fn paint_run(l: bool, mut v: ui.View<Msg>, t: [u8], x: f32, y: f32, right: f32, color: u32, cw: f32) {
+    let most = std.f32.max((right - x) / cw + 1.0, 0.0).to_u64() * 4
+    let n = std.num.min(t.len(), most)
+    while n < t.len() && n > 0 && t[n] & 0xC0 == 0x80 { n -= 1 }
+    if n == 0 { return }
+    let _ = v.paint_text(push_tabs_expanded(t[0..n]), ui.PaintText { at: ui.Rect.new(x, y, 8000.0, ROW), color: rgb(l, color), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+}
+
+/// The name at a display column of a diff line, "" between symbols.
+pub fn cell_word(t: str, col: u64) -> str {
+    let e = Edit.open("", t)
+    match e.word_at(e.at_column(0, col)) { .Some(w) => text_of(e.slice(w.lo(), w.hi())), .None => "" }
+}
+
+/// One line of code in its syntax colors; only the columns that show are painted.
+pub fn paint_spans(l: bool, mut v: ui.View<Msg>, t: [u8], spans: [syntax.Span], start_x: f32, y: f32, right: f32, scroll_x: f32, room: f32, cw: f32) {
+    let col: u64 = 0
+    let at: u64 = 0
+    let first_col = (scroll_x / cw).to_u64()
+    let last_col = first_col + (room / cw).to_u64() + 2
+    for s in spans {
+        if s.start < at || s.end > t.len() || s.tone is .Space { continue }
+        col = column_at(t, at, s.start, col)
+        if col > last_col { break }
+        let next = column_at(t, s.start, s.end, col)
+        if next >= first_col { paint_run(l, mut v, t[s.start..s.end], start_x + col.to_f32() * cw, y, right, tone_color(s.tone), cw) }
+        col = next
+        at = s.end
+    }
+    if at == 0 { paint_run(l, mut v, t, start_x, y, right, TEXT, cw) }
+}

@@ -1,0 +1,184 @@
+/// Commands on whole lines: move, copy, delete, indent and comment.
+namespace sightline
+
+/// First and last line touched by a selection. One ending right at a line start doesn't include that line.
+pub fn Edit.line_block(e: Edit, s: Sel) -> (u64, u64) {
+    let first = e.line_of(s.lo())
+    let last = e.line_of(s.hi())
+    if last > first && s.hi() == e.lines[last] { (first, last - 1) } else { (first, last) }
+}
+
+priv fn Edit.shifted(s: Sel, by: i64) -> Sel {
+    Sel { anchor: (s.anchor.to_i64() + by).to_u64(), caret: (s.caret.to_i64() + by).to_u64() }
+}
+
+pub fn Edit.move_lines(mut e: Edit, down: bool) {
+    let s = e.main()
+    let (first, last) = e.line_block(s)
+    if (down && last + 1 >= e.lines.len()) || (!down && first == 0) { return }
+    let (a, b) = if down { (first, last + 1) } else { (first - 1, last) }
+    let split = if down { e.lines[last + 1] } else { e.lines[first] }
+    let start = e.lines[a]
+    let stop = e.line_stop(b)
+    let upper: Vec<u8> = []
+    upper.push_bytes(e.slice(start, split))
+    let lower: Vec<u8> = []
+    lower.push_bytes(e.slice(split, stop))
+    if lower.is_empty() || lower[lower.len() - 1] != '\n' {
+        // The last line has no line break: it takes the upper block's.
+        lower.push(10)
+        let _ = try upper.pop()
+    }
+    let by: i64 = if down { lower.len().to_i64() } else { 0 - (split - start).to_i64() }
+    lower.push_bytes(upper)
+    let _ = e.replace(start, stop - start, lower, Edit.shifted(s, by))
+}
+
+pub fn Edit.copy_lines(mut e: Edit, down: bool) {
+    let s = e.main()
+    let (first, last) = e.line_block(s)
+    let start = e.lines[first]
+    let stop = e.line_stop(last)
+    let t: Vec<u8> = []
+    t.push_bytes(e.slice(start, stop))
+    let whole = !t.is_empty() && t[t.len() - 1] == '\n'
+    if !down {
+        if !whole { t.push(10) }
+        let _ = e.replace(start, 0, t, s)
+    } else if whole {
+        let _ = e.replace(stop, 0, t, Edit.shifted(s, t.len().to_i64()))
+    } else {
+        let u: Vec<u8> = [10]
+        u.push_bytes(t)
+        let _ = e.replace(stop, 0, u, Edit.shifted(s, u.len().to_i64()))
+    }
+}
+
+pub fn Edit.delete_lines(mut e: Edit) {
+    let (first, last) = e.line_block(e.main())
+    let start = e.lines[first]
+    let stop = e.line_stop(last)
+    // Last line without a line break: take the one before it instead.
+    if stop == e.text.len() && start > 0 && (stop == start || e.text[stop - 1] != '\n') { start -= 1 }
+    let _ = e.replace(start, stop - start, "", Sel.at(std.num.min(start, e.text.len() - (stop - start))))
+}
+
+pub fn Edit.select_line(mut e: Edit) {
+    let s = e.main()
+    let first = e.line_of(s.lo())
+    let last = e.line_of(s.hi())
+    // Already whole lines: extend by the next one.
+    e.select(Sel { anchor: e.lines[first], caret: e.line_stop(last) })
+}
+
+/// Rewrites whole lines of the block and selects the result.
+priv fn Edit.map_block(mut e: Edit, f: |[u8]| -> Vec<u8>) {
+    let (first, last) = e.line_block(e.main())
+    let start = e.lines[first]
+    let end = e.line_end(last)
+    let out: Vec<u8> = []
+    for i in first..=last {
+        out.push_bytes(f(e.slice(e.lines[i], e.line_end(i))))
+        if i < last { out.push_bytes(e.slice(e.line_end(i), e.lines[i + 1])) }
+    }
+    if std.bytes.eq(out, e.slice(start, end)) { return }
+    let caret = start + out.len()
+    let was_caret = e.main().is_empty()
+    let col = e.main().caret - start
+    let grown = out.len().to_i64() - (end - start).to_i64()
+    let sel = if was_caret {
+        let c = col.to_i64() + grown
+        Sel.at(start + (if c < 0 { 0 } else { std.num.min(c.to_u64(), out.len()) }))
+    } else { Sel { anchor: start, caret } }
+    let _ = e.replace(start, end - start, out, sel)
+}
+
+priv fn lead_of(line: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && is_blank(line[n]) { n += 1 }
+    n
+}
+
+pub fn comment_token(path: str) -> str {
+    let x = language_of(path)
+    let slashes: Vec<str> = ["swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs", "java", "kt", "c", "h", "cpp", "cc", "hpp", "m", "mm", "cs", "scss", "less", "php", "dart", "zig", "proto", "blood", "jsonc", "groovy", "scala"]
+    if slashes.contains(x) { return "//" }
+    let hashes: Vec<str> = ["py", "rb", "sh", "bash", "zsh", "yml", "yaml", "toml", "conf", "Makefile", "Dockerfile", "mk", "pl", "r", "tf", "env", "gitignore", "fish", "ini"]
+    if hashes.contains(x) { return "#" }
+    let dashes: Vec<str> = ["sql", "lua", "hs"]
+    if dashes.contains(x) { return "--" }
+    ""
+}
+
+/// Comments every non-blank line at the block's smallest indentation, or uncomments if they all are.
+pub fn Edit.toggle_comment(mut e: Edit) {
+    let token = comment_token(e.path)
+    if token.is_empty() { return }
+    let (first, last) = e.line_block(e.main())
+    let column: u64 = std.u64.MAX
+    let all = true
+    for i in first..=last {
+        let l = e.slice(e.lines[i], e.line_end(i))
+        let lead = lead_of(l)
+        if lead == l.len() { continue }
+        column = std.num.min(column, lead)
+        if !text_of(l[lead..l.len()]).starts_with(token) { all = false }
+    }
+    if column == std.u64.MAX { return }
+    e.map_block() { l =>
+        let lead = lead_of(l)
+        let out: Vec<u8> = []
+        if lead == l.len() { out.push_bytes(l) }
+        else if all {
+            out.push_bytes(l[0..lead])
+            let rest = lead + token.len()
+            if rest < l.len() && l[rest] == ' ' { rest += 1 }
+            out.push_bytes(l[rest..l.len()])
+        } else {
+            out.push_bytes(l[0..column])
+            out.push_str(token)
+            out.push(32)
+            out.push_bytes(l[column..l.len()])
+        }
+        out
+    }
+}
+
+/// Tabs if the file indents with tabs, else 2 or 4 spaces (smallest indentation seen).
+pub fn Edit.indent_unit(e: Edit) -> str {
+    let tabs: u64 = 0
+    let least: u64 = std.u64.MAX
+    for i in 0..std.num.min(e.lines.len(), 500) {
+        let l = e.slice(e.lines[i], e.line_end(i))
+        if l.len() == 0 { continue }
+        if l[0] == '\t' { tabs += 1; continue }
+        let n: u64 = 0
+        while n < l.len() && l[n] == ' ' { n += 1 }
+        if n > 0 && n < l.len() { least = std.num.min(least, n) }
+    }
+    if tabs > 0 && (least == std.u64.MAX || tabs > 10) { return "\t" }
+    if least != std.u64.MAX && least >= 4 { "    " } else { "  " }
+}
+
+pub fn Edit.indent(mut e: Edit, out: bool) {
+    let unit = e.indent_unit()
+    e.map_block() { l => indent_line(l, unit, out) }
+}
+
+priv fn indent_line(l: [u8], unit: str, out: bool) -> Vec<u8> {
+    let r: Vec<u8> = []
+    if !out { if l.len() > 0 { r.push_str(unit) }; r.push_bytes(l); return r }
+    let cut: u64 = 0
+    if l.len() > 0 && l[0] == '\t' { cut = 1 } else {
+        let most: u64 = if unit == "\t" { 4 } else { unit.len() }
+        while cut < l.len() && cut < most && l[cut] == ' ' { cut += 1 }
+    }
+    r.push_bytes(l[cut..l.len()])
+    r
+}
+
+/// Tab: indents a selection of several lines, else inserts one level.
+pub fn Edit.tab(mut e: Edit) {
+    let m = e.main()
+    if e.sels.len() == 1 && e.line_of(m.lo()) != e.line_of(m.hi()) { e.indent(false) } else { e.insert(e.indent_unit()) }
+}

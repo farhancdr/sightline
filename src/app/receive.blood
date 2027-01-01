@@ -1,0 +1,156 @@
+/// Takes in what the workers answer. Answers can be late: each is checked against what is on screen.
+namespace sightline
+
+/// Takes one answer from the worker.
+pub fn App.receive(mut a: App, move done: Done) {
+    // These come on their own, or before a job's last answer.
+    if !(done is .Dir { .. } | .Changed(_)) && a.busy > 0 { a.busy -= 1 }
+    match move done {
+        .Changed(paths) => a.changed_on_disk(paths)
+        .LoginPath(p) => a.login_path = move p
+        .Repos(repos) => {
+            let was = a.repo_path()
+            a.repos = move repos
+            a.repo = .None
+            for i in 0..a.repos.len() { if a.repos[i].path == was { a.repo = .Some(i) } }
+            a.scanning = false
+            a.statuses = Map.new()
+            let paths: Vec<str> = [r.path.clone() for r in a.repos]
+            // One answer per repo.
+            a.busy += paths.len()
+            a.outbox.push(.StatusAll { paths })
+        }
+        .Status { repo, status, prints } => {
+            if repo >= a.repos.len() { return }
+            a.got_prints(repo, status.files, prints)
+            let _ = a.statuses.insert(repo, move status)
+            if a.repo == .Some(repo) {
+                // Staged or unstaged meanwhile: follow the file to its other section.
+                if !a.sel_path.is_empty() && a.selected_file() is .None { if a.change_of(a.sel_path) is .Some(i) { if a.file_at(i) is .Some(f) { a.sel_area = f.area } } }
+                if a.front() == .Diff && !a.sel_path.is_empty() {
+                    // Agents rewrite files that are already modified: always reload what's on screen.
+                    if a.selected_file() is .Some(_) { a.load_diff(false) } else if a.tab_diff { a.show_tab() } else { a.sel_path = ""; a.clear_doc(); a.select_first() }
+                } else if a.front() == .Diff && a.doc_title.is_empty() && !a.closed { a.select_first() }
+            }
+        }
+        .Doc { ticket, doc, colors } => {
+            if ticket != a.ticket { return }
+            a.loading = false
+            a.doc = move doc
+            a.colors = move colors
+            if a.reveal {
+                a.reveal = false
+                a.scroll_y = 0.0
+                a.scroll_x = 0.0
+                a.scroll_lx = 0.0
+                let marks: Vec<u64> = if a.shows_inline() { a.doc.inline_change_rows.clone() } else { a.doc.change_rows.clone() }
+                if marks.len() > 0 {
+                    let y = DIFF_INSET + marks[0].to_f32() * ROW
+                    if y > a.diff_view * 0.6 { a.scroll_y = clamp_scroll(y - ROW * 3.0, a.content_height(), a.diff_view) }
+                }
+            } else { a.scroll_y = clamp_scroll(a.scroll_y, a.content_height(), a.diff_view) }
+        }
+        .Log { repo, skip, of, commits, unpushed } => {
+            if a.repo != .Some(repo) || of != a.history_of { return }
+            if skip == 0 { a.unpushed.clear(); for u in unpushed { let _ = a.unpushed.insert(u.clone()) } }
+            if skip == 0 { a.commits.clear(); a.commit = .None; a.log_loading = false }
+            if skip == a.commits.len() { for c in commits { a.commits.push(c.clone()) } }
+            if skip > 0 { return }
+            // A commit already open stays; else the newest one opens.
+            let sha = match a.open_commit { .Some(c) => c.sha.clone(), .None => "" }
+            if sha.is_empty() { if a.front() == .Commit { a.open_first_commit() }; return }
+            for i in 0..a.commits.len() { if a.commits[i].sha == sha { a.commit = .Some(i) } }
+        }
+        .Files { sha, files, body } => {
+            if a.open_commit is .Some(c) && c.sha == sha { a.commit_files = move files; a.commit_body = move body; a.got_commit_files() }
+        }
+        .Picture(p) => a.arrived.push(move p)
+        .OneCommit { repo, found } => { if a.repo == .Some(repo) && !found.is_empty() { a.open_the_commit(found[0].clone()) } }
+        .Branches(b) => { a.branches = move b; a.branches_loading = false; a.search() }
+        .Index(ix) => { a.index = move ix; let keep = a.pick; a.search(); if keep < a.hits.len() { a.pick = keep } }
+        .Acted { repo, error, committed } => {
+            a.acting = false
+            if a.doing == .Switch && a.overlay == .Branches { a.update(.Dismiss) }
+            a.doing = .None
+            let ran = std.mem.replace(mut a.syncing, .None)
+            if ran is .Some(op) {
+                // Git prints the reason last.
+                if !error.is_empty() { a.error = "${if op == 0 { "Fetch" } else if op == 1 { "Pull" } else { "Push" }} failed: $error" }
+                else { a.error = ""; if op == 1 { a.say("Pulled") } else if op == 2 { a.say("Pushed") } }
+            } else { a.error = move error }
+            if committed && repo < a.repos.len() { if a.repo == .Some(repo) { a.set_message("") } else { let _ = a.drafts.remove(a.repos[repo].path) } }
+            if a.repo == .Some(repo) {
+                a.commits.clear()
+                a.commit = .None
+                a.send(.StatusOf { repo, path: a.repo_path() })
+                if a.panel == .History { a.ask_log(0) }
+            }
+        }
+        .Raw { path, raw, ok } => a.got_raw(path, raw, ok)
+        .Saved { path, text, close, error } => {
+            if !error.is_empty() { a.error = move error; return }
+            if a.edit_ix(path) is .Some(i) { a.edits[i].mark_saved(text) }
+            if close && !a.is_dirty(path) { a.close_tab(path, true) }
+            if a.repo is .Some(repo) { a.send(.StatusOf { repo, path: a.repo_path() }) }
+        }
+        .Dir { path, entries } => a.got_dir(path, move entries)
+        .Listed => a.scroll_to_revealed()
+        .Moved { pairs, error } => a.files_moved(pairs, error)
+        .Created { path, folder, error } => {
+            if !error.is_empty() { a.error = move error; return }
+            a.tree.sel = [path.clone()]
+            a.tree.focus = path.clone()
+            a.load_tree()
+            if !folder { a.open_at(Loc { path, line: 0 }, false) }
+            if a.repo is .Some(repo) { a.send(.StatusOf { repo, path: a.repo_path() }) }
+        }
+        .Found { ticket, files, total, error } => {
+            if ticket != a.find.ticket { return }
+            a.find.running = false
+            a.find.files = move files
+            a.find.total = total
+            a.find.error = move error
+        }
+        .Blame(b) => a.blame = move b
+        .Root(path) => {
+            if path.is_empty() { return }
+            if a.unsaved() > 0 { a.error = "Save your files before opening another folder."; return }
+            let set = a.set.clone()
+            let (w, h, now, light) = (a.win_w, a.win_h, a.now, a.light)
+            let scratch = a.scratch.clone()
+            let login_path = a.login_path.clone()
+            let home = a.home.clone()
+            let cell = a.cell
+            let term_face = a.term_face
+            set.root = path.clone()
+            let busy = a.busy
+            let unused = std.mem.replace(mut a.unused, [])
+            for p in a.pics { if !p.id.is_none() { unused.push(p.id) } }
+            a = App { win: a.win, editors: a.editors.clone(), unused, set, set_dirty: true, win_w: w, win_h: h, now, light, busy, scratch, login_path, home, cell, term_face }
+            a.start(path)
+            a.note_folder()
+        }
+        .Gone(paths) => { a.gone = move paths; if a.overlay == .Folders { a.pick = std.num.min(a.pick, std.num.max(a.folder_rows().len(), 1) - 1) } }
+        .Ran(text) => if !text.is_empty() { a.error = move text }
+        .Failed(text) => { a.error = move text; a.loading = false; a.branches_loading = false }
+    }
+}
+
+/// Reloads what a batch of changed paths touches; an empty batch means events were lost.
+pub fn App.changed_on_disk(mut a: App, paths: Vec<str>) {
+    if paths.is_empty() { a.send(.Scan { root: a.root.clone() }); a.update(.Refresh); return }
+    let seen: Vec<u64> = []
+    let listing = false
+    for p in paths {
+        let .Some(r) = a.repo_of(p) else {
+            // A repo that appeared or went away.
+            if p.ends_with("/.git/HEAD") && !a.scanning { a.scanning = true; a.send(.Scan { root: a.root.clone() }) }
+            continue
+        }
+        if !seen.contains(r) { seen.push(r) }
+        if a.repo == .Some(r) && a.tree.dir_ix(dir_of(p)) is .Some(_) { listing = true }
+        if a.tabs.active == p && !a.tab_diff { a.send(.ReadRaw { path: p.clone() }) }
+    }
+    for r in seen { a.send(.StatusOf { repo: r, path: a.repos[r].path.clone() }) }
+    if listing && a.panel == .Files { a.load_tree() }
+}

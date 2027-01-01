@@ -1,0 +1,232 @@
+/// What each `Msg` does.
+namespace sightline
+
+pub fn App.update(mut a: App, move msg: Msg) {
+    // Anything done hides the tooltip; it comes back on the next control.
+    if !(msg is .Poll | .Hover { .. } | .Tip { .. } | .ShowTip | .Settle | .Refresh) && !a.tip.text.is_empty() { a.tip.shown = false; a.tip.done = true }
+    match move msg {
+        .Poll => {}
+        .Hover { spot, text, x, y } => { a.hover = spot; if a.tip.text != text { a.tip = Tip { text, x, y } } }
+        .Tip { text, x, y } => a.tip = Tip { text, x, y }
+        .ShowTip => { a.tip.shown = !a.tip.text.is_empty(); a.tip.done = true }
+        .Note(c) => a.note_cmd(move c)
+        .NoteOn(on) => a.note_on = on
+        .NoteUp => a.note_press = false
+        .Review(i) => a.review(i)
+        .ResolveAll => {
+            let paths: Vec<str> = match a.status() { .Some(s) => [s.files[i].path.clone() for i in s.section(.Conflicted)], .None => [] }
+            if !paths.is_empty() { a.act(.Stage(move paths)) }
+        }
+        .Refresh => {
+            if a.repo is .Some(repo) { a.send(.StatusOf { repo, path: a.repo_path() }) }
+            if a.active_ix() is .Some(i) { a.send(.ReadRaw { path: a.edits[i].path.clone() }) }
+            if a.panel == .Files { a.load_tree() }
+        }
+        .RefreshAll => {
+            a.update(.Refresh)
+            // One answer per repo.
+            let paths: Vec<str> = [r.path.clone() for r in a.repos]
+            a.busy += paths.len()
+            a.outbox.push(.StatusAll { paths })
+        }
+        .SelectRepo(r) => a.select_repo(r)
+        .PickRepo(r) => { a.select_repo(r); a.focus = .Repos; a.focused = .None }
+        .FirstRepo => { for r in a.side_rows() { if r is .Item(i) { a.select_repo(i); a.focus = .Repos; break } } }
+        .LeaveFilter => { a.repo_filter = ""; a.focus = .Repos }
+        .Diff(c) => a.diff_cmd(c)
+        .TabDiff(on) => a.show_tab_diff(on)
+        .ShowFull => { a.full_diff = true; a.load_diff(false) }
+        .ShowCommit(sha) => a.show_commit(sha)
+        .ScrollCommitFiles { dy, view } => a.cfile_scroll = clamp_scroll(a.cfile_scroll + dy, a.commit_files.len().to_f32() * COMMIT_FILE_ROW, view)
+        .ScrollTabs(d) => a.tab_scroll = std.f32.max(a.tab_scroll + d, 0.0)
+        .ScrollBranches { dy } => a.branch_scroll = std.f32.max(a.branch_scroll + dy, 0.0)
+        .CopyBranch(i) => { if i < a.branches.len() { a.clip = .Some(a.branches[i].name.clone()); a.say("Copied ${a.branches[i].name}"); a.copied = .Branch(i) } }
+        .CopyTreePath(row) => { let rows = a.tree.rows(); if row < rows.len() { let p = a.root_path(a.tree.path(rows[row])); a.clip = .Some(p.clone()); a.say("Copied $p"); a.copied = .Tree(row) } }
+        .CopyEditLine(row) => a.copy_edit_line(row)
+        .PickThis(here) => { if a.pick_here != here { a.pick_here = here; a.set.pick_here = here; a.set_dirty = true; a.search() }; a.focus = .Query; a.focused = .None }
+        .RepoFilter(t) => { a.repo_filter = move t; a.repo_scroll = 0.0 }
+        .ToggleOnlyChanged => { a.set.only_changed = !a.set.only_changed; a.set_dirty = true; a.repo_scroll = 0.0 }
+        .ScrollRepos { dy, view } => a.repo_scroll = clamp_scroll(a.repo_scroll + dy, side_height(a.side_rows()), view)
+        .ShowPanel(p) => a.show_panel(p)
+        .SelectFile(i) => {
+            let picked: Option<(str, Area)> = match a.status() {
+                .Some(s) => if i < s.files.len() { .Some((s.files[i].path.clone(), s.files[i].area)) } else { .None }
+                .None => .None
+            }
+            if picked is .Some(p) {
+                a.sel_path = p.0.clone()
+                a.sel_area = p.1
+                a.tabs.active = ""
+                a.tab_diff = false
+                a.full_diff = false
+                a.focus = .List
+                a.focused = .None
+                a.load_diff(true)
+            }
+        }
+        .Step(down) => a.step_selection(down)
+        .ScrollFiles { dy, view } => {
+            let h = match a.status() { .Some(s) => changes_height(change_rows(s)), .None => 0.0 }
+            a.file_scroll = clamp_scroll(a.file_scroll + dy, h, view)
+        }
+        .StageFile(i) => { if a.file_at(i) is .Some(f) { a.act(.Stage([f.path.clone()])) } }
+        .UnstageFile(i) => { if a.file_at(i) is .Some(f) { a.act(.Unstage(both_paths(f))) } }
+        .AskDiscard(i) => a.ask(.Discard(i))
+        .Confirm => a.confirm(true)
+        .Refuse => a.confirm(false)
+        .Edit(c) => a.edit_cmd(move c)
+        .Tree(c) => a.tree_cmd(move c)
+        .Find(c) => a.find_cmd(move c)
+        .Search(c) => a.search_cmd(move c)
+        .Prompt(p) => a.ask_text(p)
+        .Pasted(t) => if a.note_paste { a.note_paste = false; if !t.is_empty() { a.note_cmd(.Type(t)) } } else if a.term_paste { a.term_paste = false; if !t.is_empty() { a.term_in.push(.Paste(t)) } } else { a.pasted(t) }
+        .Save => a.save()
+        .PickLine { line, extend } => { if extend && a.pick_from > 0 { a.pick_to = line } else { a.pick_from = line; a.pick_to = line } }
+        .Lookup { word } => a.lookup(word, a.diff_path())
+        .CopyRef => a.copy_reference()
+        .Term(c) => a.term_cmd(move c)
+        .Md(c) => a.md_cmd(c)
+        .Released => a.pressing = false
+        .Travel(f) => a.travel(f)
+        .ToggleReviewed => a.toggle_reviewed()
+        .Theme => { a.set.theme = match a.set.theme { "system" => "light", "light" => "dark", _ => "system" }; a.set_dirty = true }
+        .ToggleBlame => { a.set.blame = !a.set.blame; a.set_dirty = true; a.blame_due = true }
+        .ToggleVim => { a.set.vim = !a.set.vim; a.set_dirty = true; a.vim = Vim {}; if a.active_ix() is .Some(i) { a.edits[i].collapse() } }
+        .TogglePreview => { if a.tab_diff { a.show_tab(); a.set.preview = true } else { a.set.preview = !a.set.preview }; a.set_dirty = true }
+        .ToggleSide => { a.set.sidebar = !a.set.sidebar; a.set_dirty = true }
+        .TogglePanel => { a.set.panel = !a.set.panel; a.set_dirty = true }
+        .ToggleTerminal => { a.set.terminal = !a.set.terminal; a.set_dirty = true; a.focus = if a.set.terminal { .Terminal } else { .Editor } }
+        .FocusOn(f) => {
+            if f == .Filter && !a.set.sidebar { a.set.sidebar = true }
+            if f == .Terminal && !a.set.terminal { a.set.terminal = true }
+            a.focus = f
+        }
+        .OpenExternal => {
+            let (path, line) = match a.here() { .Some(l) => (l.path.clone(), l.line), .None => (if a.diff_path().is_empty() { "" } else { "${a.repo_path()}/${a.diff_path()}" }, std.num.max(a.pick_from, 1)) }
+            if a.repo is .Some(_) { a.send(.OpenExternal { repo: a.repo_path(), path, line, editor: a.editor_name() }) }
+        }
+        .Reveal => {
+            let path = if !a.tabs.active.is_empty() { a.tabs.active.clone() } else if a.diff_path().is_empty() { a.repo_path() } else { "${a.repo_path()}/${a.diff_path()}" }
+            if !path.is_empty() { a.send(.Reveal { path }) }
+        }
+        .ChooseRoot => a.send(.ChooseRoot)
+        .Rescan => { a.scanning = true; a.send(.Scan { root: a.root.clone() }) }
+        .PickScope => { a.pick_here = !a.pick_here; a.set.pick_here = a.pick_here; a.set_dirty = true; a.search() }
+        .Settle => {
+            a.settle += 1
+            a.notice_age += 1
+            if a.notice_age >= 2 { a.copied = .None }
+            if a.notice_age >= 3 { a.notice = "" }
+            if a.blame_due && a.settle >= 1 { a.ask_blame() }
+        }
+        .CloseWindow => { if a.unsaved() == 0 { a.quitting = true } else { a.ask(.CloseWindow) } }
+        // `Desk` does these.
+        .Quit | .NewWindow => ()
+        .StageAll => {
+            let paths: Vec<str> = match a.status() { .Some(s) => [s.files[i].path.clone() for i in s.section(.Unstaged)], .None => [] }
+            if !paths.is_empty() { a.act(.Stage(move paths)) }
+        }
+        .UnstageAll => {
+            let paths: Vec<str> = []
+            if a.status() is .Some(s) { for i in s.section(.Staged) { for p in both_paths(s.files[i]) { paths.push(p.clone()) } } }
+            if !paths.is_empty() { a.act(.Unstage(move paths)) }
+        }
+        .CommitText(t) => a.set_message(t)
+        // The menu bar gets ⌘⏎ before any list does, so what it means there is decided here.
+        .Commit => match a.overlay { .Folders => a.pick_folder(a.pick, true), .Files | .Branches => (), _ => a.commit_now(true) }
+        .CommitNoHooks => a.commit_now(false)
+        .Sizing(which) => { if a.sizing.is_some() && which is .None { a.set_dirty = true }; a.sizing = which }
+        .Edge(which) => a.edge = which
+        .Widen { side, to } => a.widen(side, to)
+        .FileHistory(one) => a.show_history(if one { a.history_target() } else { "" })
+        .Sync(op) => {
+            if a.acting { return }
+            let has_upstream = match a.status() { .Some(s) => !s.upstream.is_empty(), .None => false }
+            a.act(.Sync { op: if op == 0 { .Fetch } else if op == 1 { .Pull } else { .Push }, has_upstream })
+        }
+        .ToggleInline => { a.set.inline = !a.set.inline; a.set_dirty = true; a.scroll_y = clamp_scroll(a.scroll_y, a.content_height(), a.diff_view) }
+        .ScrollDiff { dx, dy, view, left } => {
+            a.diff_view = view
+            a.scroll_y = clamp_scroll(a.scroll_y + dy, a.content_height(), view)
+            if left { a.scroll_lx = clamp_scroll(a.scroll_lx + dx, 6000.0, 0.0) } else { a.scroll_x = clamp_scroll(a.scroll_x + dx, 6000.0, 0.0) }
+        }
+        .JumpDiff { ratio, view } => {
+            a.diff_view = view
+            a.scroll_y = clamp_scroll(ratio * std.f32.max(a.content_height(), view) - view / 2.0, a.content_height(), view)
+        }
+        .NextChange(f) => a.step_change(f)
+        .SelectCommit(i) => {
+            if i >= a.commits.len() { return }
+            a.leave_tab()
+            a.sel_path = ""
+            a.commit = .Some(i)
+            a.focus = .List
+            a.focused = .None
+            a.open_the_commit(a.commits[i].clone())
+        }
+        .SelectCommitFile(i) => { a.open_commit_file(i); a.focus = .Files; a.focused = .None }
+        .ScrollHistory { dy, view } => {
+            let h = a.history_height()
+            a.history_scroll = clamp_scroll(a.history_scroll + dy, h, view)
+            // Near the end: load the next page once.
+            if a.busy == 0 && a.commits.len() > 0 && a.commits.len() % LOG_PAGE == 0 && a.history_scroll + view > h - 400.0 {
+                a.ask_log(a.commits.len())
+            }
+        }
+        .Open(o) => {
+            a.overlay = o
+            a.query = ""
+            a.focus = if o == .Files || o == .Branches || o == .Folders { .Query } else { a.focus }
+            a.search()
+            if o == .Files { a.send(.Index { repos: a.repos.clone() }) }
+            if o == .Folders { a.send(.FindGone { paths: a.set.folders.clone() }) }
+            if o == .Branches { a.branches.clear(); a.branches_loading = true; a.send(.Branches { path: a.repo_path() }) }
+        }
+        .Dismiss => { if a.overlay != .None { a.focus = if a.tabs.active.is_empty() { .None } else { .Editor } }; a.overlay = .None; a.asking = .None }
+        .Query(t) => { a.query = move t; a.search() }
+        .MovePick(down) => {
+            let n = match a.overlay { .Files => a.picks().len(), .Folders => a.folder_rows().len(), _ => a.branch_rows().len() }
+            if down { if a.pick + 1 < n { a.pick += 1 } } else if a.pick > 0 { a.pick -= 1 }
+        }
+        .Accept => if a.overlay == .Prompt { a.answer_prompt() } else { a.accept(a.pick) }
+        .AcceptAt(i) => a.accept(i)
+        .Beside(i) => a.pick_folder(i, true)
+        .ForgetFolder(i) => a.forget_folder(i)
+        .SelectTab(i) => { if i < a.tabs.paths.len() { a.activate(a.tabs.paths[i].clone()) } }
+        .CloseTab(i) => {
+            if i >= a.tabs.paths.len() { return }
+            let path = a.tabs.paths[i].clone()
+            if a.is_dirty(path) { a.ask(.Close(path)) } else { a.close_tab(path, true) }
+        }
+        .CloseActive => {
+            if a.is_dirty(a.tabs.active) { a.ask(.Close(a.tabs.active.clone())) }
+            else if !a.tabs.active.is_empty() { a.close_tab(a.tabs.active.clone(), false) }
+            else if a.in_diff() && !a.doc_title.is_empty() && a.tabs.paths.is_empty() { a.sel_path = ""; a.kept_path = ""; a.commit_file = .None; a.clear_doc(); a.closed = true }
+            else if !a.tabs.paths.is_empty() { a.activate(a.tabs.paths[a.tabs.paths.len() - 1].clone()); a.close_tab(a.tabs.active.clone(), false) }
+        }
+        .CycleTab(f) => { let next = a.tabs.neighbor(f); if !next.is_empty() { a.activate(next) } }
+        .DismissError => a.error = ""
+        .Menu(c) => a.popup = .Some(c)
+        .TreeMenu(row) => { a.tree_cmd(.Point(row)); a.popup = .Some(.Tree) }
+        .Typing(on) => a.typing = on
+        .InEditor(c) => if a.typing && !a.previewing() { a.edit_cmd(move c) }
+        .AskDiscardAll => a.ask(.DiscardAll)
+        .CloseOthers(i) => a.close_tabs([a.tabs.paths[k].clone() for k in 0..a.tabs.paths.len() if k != i])
+        .CloseRight(i) => a.close_tabs([a.tabs.paths[k].clone() for k in 0..a.tabs.paths.len() if k > i])
+        .CloseAll => a.close_tabs(a.tabs.paths.clone())
+        .KeepOpen(p) => a.tabs.pin(p)
+        .Zoom(c) => a.zoom_cmd(c)
+        .CopyQuiet(t) => a.clip = .Some(move t)
+        .CopyText(t) => { a.say("Copied $t"); a.clip = .Some(move t) }
+        .OpenPath(path) => a.open_in_files(Loc { path: move path, line: 0 }, true)
+        .ExternalPath(path) => a.send(.OpenExternal { repo: a.repo_path(), path: move path, line: 1, editor: a.editor_name() })
+        .RevealPath(path) => a.send(.Reveal { path: move path })
+        .HistoryOf(path) => a.show_history(path)
+        .SetTheme(t) => { a.set.theme = move t; a.set_dirty = true }
+        .SetSort(t) => { a.set.sort = move t; a.set_dirty = true; a.repo_scroll = 0.0 }
+        .SetTermColors(t) => { a.set.term_colors = move t; a.set_dirty = true }
+        .OpenWith(t) => { let was = std.mem.replace(mut a.set.editor, move t); a.update(.OpenExternal); a.set.editor = move was }
+        .SetEditor(t) => { a.set.editor = move t; a.set_dirty = true }
+        .Website => a.send(.OpenUrl { url: "https://github.com/farhancdr/sightline" })
+    }
+}

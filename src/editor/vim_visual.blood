@@ -1,0 +1,171 @@
+/// Vim: visual mode and the command line.
+namespace sightline
+
+// MARK: Visual mode
+
+pub fn Vim.begin_visual(mut v: Vim, mut e: Edit, m: VimMode) {
+    let p = v.at(e)
+    if !v.is_visual() { v.anchor = p; v.cursor = p }
+    v.mode = m
+    v.show(mut e)
+}
+
+priv fn Vim.end_visual(mut v: Vim, mut e: Edit, p: u64) { v.mode = .Normal; v.go(mut e, p) }
+
+pub fn Vim.visual(mut v: Vim, mut e: Edit, k: VimKey) {
+    if !v.prefix.is_empty() {
+        let first = v.prefix.clone()
+        let c = if k is .Char(x) { x.clone() } else { v.prefix = ""; return }
+        v.prefix = ""
+        match first {
+            "i" | "a" => if object(e, c, first == "a", v.cursor) is .Some((lo, hi, _)) {
+                v.anchor = lo
+                v.cursor = if hi > lo { e.prev(hi) } else { lo }
+                v.show(mut e)
+            }
+            "g" => match c { "g" => v.motion(mut e, "gg", ""), "u" | "U" | "~" => v.visual_op(mut e, "g$c", false), _ => () }
+            _ => { v.find_kind = first.clone(); v.find_char = c.clone(); v.motion(mut e, first, c) }
+        }
+        return
+    }
+    let c = match k {
+        .Esc => { v.end_visual(mut e, v.cursor); v.reset(); return }
+        .Ctrl(x) => { v.control(mut e, x); return }
+        .Char(x) => x.clone()
+        _ => return
+    }
+    if is_digit_key(c) && (c != "0" || !v.count.is_empty()) { v.count.push(c); return }
+    match c {
+        "v" => if v.mode == .Visual { v.end_visual(mut e, v.cursor) } else { v.begin_visual(mut e, .Visual) }
+        "V" => if v.mode == .Lines { v.end_visual(mut e, v.cursor) } else { v.begin_visual(mut e, .Lines) }
+        "o" => { let a = v.anchor; v.anchor = v.cursor; v.cursor = a; v.show(mut e) }
+        "d" | "x" => v.visual_op(mut e, "d", false)
+        "X" | "D" => v.visual_op(mut e, "d", true)
+        "y" | "Y" => v.visual_op(mut e, "y", false)
+        "c" | "s" => v.visual_op(mut e, "c", false)
+        ">" | "<" => v.visual_op(mut e, c, false)
+        "~" => v.visual_op(mut e, "g~", false)
+        "u" => v.visual_op(mut e, "gu", false)
+        "U" => v.visual_op(mut e, "gU", false)
+        "J" => {
+            let (lo, hi, _) = v.range(e)
+            let n = std.num.max(2, e.line_of(hi) - e.line_of(lo) + 1)
+            v.end_visual(mut e, lo)
+            v.join(mut e, n)
+            v.finish(true)
+        }
+        "p" | "P" => {
+            let (lo, hi, lines) = v.range(e)
+            remove_text(mut e, lo, hi, lines)
+            v.mode = .Normal
+            v.go(mut e, lo)
+            v.put(mut e, false, 1)
+            v.finish(true)
+        }
+        "i" | "a" | "g" | "f" | "F" | "t" | "T" => v.prefix = c.clone()
+        ":" | "/" | "?" => { v.end_visual(mut e, v.cursor); v.command = c.clone() }
+        _ => v.motion(mut e, c, "")
+    }
+}
+
+priv fn Vim.visual_op(mut v: Vim, mut e: Edit, op: str, whole: bool) {
+    let (lo, hi, lines) = v.range(e)
+    v.op = op.clone()
+    if whole && !lines { v.operate(mut e, ls(e, lo), le(e, hi), true) } else { v.operate(mut e, lo, hi, lines) }
+}
+
+// MARK: Command line
+
+pub fn Vim.command_key(mut v: Vim, mut e: Edit, k: VimKey) {
+    match k {
+        .Esc => v.command = ""
+        .Back => {
+            let end = v.command.len() - 1
+            while v.command.byte(end) & 0xC0 == 0x80 { end -= 1 }
+            v.command = v.command[0..end].clone()
+        }
+        .Char(c) => v.command.push(c)
+        .Enter => { let line = v.command.clone(); v.command = ""; v.run(mut e, line) }
+        _ => ()
+    }
+}
+
+priv fn Vim.run(mut v: Vim, mut e: Edit, line: str) {
+    let body = line[1..line.len()]
+    if !line.starts_with(":") {
+        if !body.is_empty() { v.search = body.clone(); v.search_word = false }
+        v.search_fwd = line.starts_with("/")
+        if v.seek(e, v.at(e), v.search_fwd) is .Some(p) { v.go(mut e, p) }
+        return
+    }
+    let cmd = body.trim()
+    match cmd {
+        "w" => v.acts.push(.Save)
+        "q" | "q!" => v.acts.push(.Close)
+        "wq" | "x" | "wq!" => v.acts.push(.SaveClose)
+        _ => {
+            let whole = cmd.starts_with("%")
+            let rest = if whole { cmd[1..cmd.len()].clone() } else { cmd.clone() }
+            if rest.starts_with("s/") { v.substitute(mut e, rest[2..rest.len()], whole) }
+            else if !cmd.is_empty() && is_digit_key(cmd[0..1]) {
+                v.go(mut e, e.first_text(std.num.min(std.num.max(1, number(cmd)), e.lines.len()) - 1))
+            }
+        }
+    }
+}
+
+/// `:s/pattern/replacement/[gi]` on this line, `:%s/…` on every line. `&` and `\1` name the match and its groups.
+priv fn Vim.substitute(mut v: Vim, mut e: Edit, spec: str, whole: bool) {
+    let parts: Vec<Vec<u8>> = [[]]
+    let i: u64 = 0
+    while i < spec.len() {
+        let c = spec.byte(i)
+        let last = parts.len() - 1
+        if c == '\\' && i + 1 < spec.len() {
+            if spec.byte(i + 1) != '/' { parts[last].push(c) }
+            parts[last].push(spec.byte(i + 1))
+            i += 2
+            continue
+        }
+        if c == '/' { parts.push([]) } else { parts[last].push(c) }
+        i += 1
+    }
+    if parts.len() < 2 || parts[0].is_empty() { return }
+    let flags = if parts.len() > 2 { text_of(parts[2]) } else { "" }
+    let pattern = text_of(parts[0])
+    let m = match try regex.Matcher.compile(if flags.contains("i") { "(?i)$pattern" } else { pattern }, regex.CompileOptions {}) {
+        .Ok(m) => m
+        .Err(_) => return
+    }
+    let p = v.at(e)
+    let here = e.line_of(p)
+    let reps: Vec<Rep> = []
+    for l in (if whole { 0 } else { here })..(if whole { e.lines.len() } else { here + 1 }) {
+        let text = text_of(e.slice(e.lines[l], e.line_end(l)))
+        for c in m.captures_all(text) {
+            let s = c.get(0) ?? regex.Span { lo: 0, hi: 0 }
+            let out: Vec<u8> = []
+            fill(mut out, parts[1], c, text)
+            reps.push(Rep { at: e.lines[l] + s.lo, len: s.hi - s.lo, text: out })
+            if !flags.contains("g") { break }
+        }
+    }
+    if reps.is_empty() { return }
+    let _ = e.apply(reps, [Sel.at(p)], Sel.at(p))
+    v.go(mut e, first_of(e, std.num.min(p, e.len())))
+}
+
+priv fn fill(mut out: Vec<u8>, with: [u8], c: regex.Captures, text: str) {
+    let i: u64 = 0
+    while i < with.len() {
+        let x = with[i]
+        if x == '\\' && i + 1 < with.len() {
+            let y = with[i + 1]
+            if y >= '0' && y <= '9' { out.push_str(c.text(text, (y - '0').to_u64()) ?? "") } else { out.push(y) }
+            i += 2
+            continue
+        }
+        if x == '&' { out.push_str(c.text(text, 0) ?? "") } else { out.push(x) }
+        i += 1
+    }
+}

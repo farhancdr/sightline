@@ -1,0 +1,55 @@
+/// Tabs and the order of ⌘P.
+namespace sightline
+
+test "quick open: ranking" {
+    let ix = FileIndex {}
+    ix.add(0, "services/user-service", "src/users/UserService.ts")
+    ix.add(0, "services/user-service", "src/users/dto/CreateUserDto.ts")
+    ix.add(0, "services/user-service", "test/unit/UserServiceTest.ts")
+    ix.add(1, "", "docs/user-service.md")
+    let hits = ix.search("userservice", .None, 60)
+    assert ix.path(hits[0].entry) == "services/user-service/src/users/UserService.ts"
+    let cud = ix.search("cud", .None, 60)
+    assert base_name(ix.path(cud[0].entry)) == "CreateUserDto.ts"
+    assert ix.search("zzz", .None, 60).is_empty()
+    assert ix.search("user", .Some(1), 60).len() == 1
+    assert ix.path(3) == "docs/user-service.md"
+}
+
+test "tabs: preview replacement, pinning and order" {
+    let t = TabList {}
+    let _ = t.open("/r/a", true)
+    assert t.preview == "/r/a"
+    assert t.open("/r/b", true) == "/r/a"
+    assert std.text.join(t.paths, ",") == "/r/b"
+    assert t.open("/r/c", true, true) == ""
+    assert std.text.join(t.paths, ",") == "/r/b,/r/c" && t.preview == "/r/c"
+    t.active = "/r/b"
+    assert t.open("/r/d", false) == ""
+    assert std.text.join(t.paths, ",") == "/r/b,/r/d,/r/c" && t.active == "/r/d"
+    let _ = t.open("/r/c", false)
+    assert t.preview == "" && t.paths.len() == 3
+}
+
+test "tabs: closing activates a neighbor and cycling wraps" {
+    let t = TabList {}
+    for p in ["/a", "/b", "/c"] { let _ = t.open(p, false) }
+    assert t.neighbor(true) == "/a" && t.neighbor(false) == "/b"
+    t.active = "/b"
+    t.close("/b")
+    assert t.active == "/c"
+    t.close("/c")
+    assert t.active == "/a"
+    t.close("/a")
+    assert t.active == "" && t.paths.is_empty()
+}
+
+test "tabs: closing stays in the same repo" {
+    let t = TabList {}
+    for p in ["/r1/a", "/r2/x", "/r1/b", "/r2/y"] { let _ = t.open(p, false) }
+    t.active = "/r1/a"
+    t.close("/r1/a", "/r1/")
+    assert t.active == "/r1/b"
+    t.close("/r1/b", "/r1/")
+    assert t.active == "" && std.text.join(t.paths, ",") == "/r2/x,/r2/y"
+}

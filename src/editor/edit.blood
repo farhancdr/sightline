@@ -1,0 +1,469 @@
+/// The text editor without a window: text, selections, undo and every editing command (port of
+/// `CodeTextView` and its extensions). Offsets are UTF-8 bytes. No I/O.
+namespace sightline
+
+priv const NO_GOAL: u64 = std.u64.MAX
+priv const UNDO_STEPS: u64 = 2000
+pub const TAB_WIDTH: u64 = 4
+
+/// One caret or selection. `anchor` stays put while `caret` moves with Shift. `goal` is the column ↑/↓ aim for.
+@derive(Copy, Eq, Show)
+pub struct Sel { pub anchor: u64 = 0, pub caret: u64 = 0, pub goal: u64 = NO_GOAL }
+
+pub fn Sel.at(p: u64) -> Sel { Sel { anchor: p, caret: p } }
+pub fn Sel.lo(s: Sel) -> u64 { std.num.min(s.anchor, s.caret) }
+pub fn Sel.hi(s: Sel) -> u64 { std.num.max(s.anchor, s.caret) }
+pub fn Sel.is_empty(s: Sel) -> bool { s.anchor == s.caret }
+
+/// Replaces `len` bytes at `at` with `text`.
+pub struct Rep { pub at: u64, pub len: u64, pub text: Vec<u8> }
+
+priv struct Change { at: u64, removed: Vec<u8>, added: Vec<u8> }
+priv struct Step { changes: Vec<Change>, before: Vec<Sel>, after: Vec<Sel>, typing: bool }
+
+pub struct Edit {
+    pub path: str = ""
+    pub text: Vec<u8> = []
+    /// Offset where each line starts; always at least one line.
+    pub lines: Vec<u64> = [0]
+    /// Sorted and never overlapping. The last one added is `primary`.
+    pub sels: Vec<Sel> = [Sel {}]
+    pub primary: u64 = 0
+    pub rev: u64 = 0
+    pub dirty: bool = false
+    pub scroll_x: f32 = 0.0
+    pub scroll_y: f32 = 0.0
+    /// Whether ⌘D started from a caret, so it only adds whole words.
+    pub whole_word: bool = false
+    /// A binary or oversized file: shown, never changed.
+    pub read_only: bool = false
+    pub message: str = ""
+    pub spans: Vec<syntax.Span> = []
+    pub line_spans: Vec<Slot> = []
+    priv saved: Vec<u8> = []
+    priv undo: Vec<Step> = []
+    priv redo: Vec<Step> = []
+}
+
+pub fn Edit.open(path: str, raw: [u8]) -> Edit {
+    let e = Edit { path: path.clone() }
+    if std.bytes.find_byte_opt(raw, 0) is .Some(_) { e.message = "Binary file"; e.read_only = true; return e }
+    if !std.bytes.is_valid_utf8(raw) { e.message = "This file isn't UTF-8 text."; e.read_only = true; return e }
+    e.text.push_bytes(raw)
+    e.saved.push_bytes(raw)
+    e.reindex()
+    e
+}
+
+priv fn Edit.reindex(mut e: Edit) {
+    e.lines.clear()
+    e.lines.push(0)
+    let at: u64 = 0
+    let n = e.text.len()
+    while at < n {
+        let nl = std.bytes.find_byte(e.text, at, n, '\n')
+        if nl >= n { break }
+        e.lines.push(nl + 1)
+        at = nl + 1
+    }
+    e.dirty = !std.bytes.eq(e.text, e.saved)
+    e.recolor()
+}
+
+priv fn Edit.recolor(mut e: Edit) {
+    e.spans.clear()
+    e.line_spans.clear()
+    let ext = language_of(e.path)
+    if e.text.len() > MAX_HIGHLIGHT || syntax.lang_from_name(ext) is .Plain { return }
+    let lx = syntax.start(ext)
+    let line: Vec<syntax.Span> = []
+    for i in 0..e.lines.len() {
+        syntax.lex_line(mut lx, text_of(e.text.view_range(e.lines[i], e.line_end(i))), mut line)
+        e.line_spans.push(Slot { at: e.spans.len(), len: line.len() })
+        for s in line { e.spans.push(s) }
+    }
+}
+
+pub fn Edit.spans_of(e: Edit, line: u64) -> [syntax.Span] {
+    if line >= e.line_spans.len() { return e.spans.view_of()[0..0] }
+    let s = e.line_spans[line]
+    e.spans.view_of()[s.at..s.at + s.len]
+}
+
+// MARK: Lines and columns
+
+pub fn Edit.len(e: Edit) -> u64 { e.text.len() }
+
+pub fn Edit.line_of(e: Edit, p: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = e.lines.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if e.lines[mid] <= p { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// End of a line's text, before its line break.
+pub fn Edit.line_end(e: Edit, line: u64) -> u64 {
+    let end = if line + 1 < e.lines.len() { e.lines[line + 1] - 1 } else { e.text.len() }
+    if end > e.lines[line] && end < e.text.len() && e.text[end - 1] == '\r' { end - 1 } else { end }
+}
+
+/// Start of the next line, or the end of the text.
+pub fn Edit.line_stop(e: Edit, line: u64) -> u64 { if line + 1 < e.lines.len() { e.lines[line + 1] } else { e.text.len() } }
+
+pub fn Edit.slice(e: Edit, from: u64, to: u64) -> [u8] { e.text.view_range(from, to) }
+pub fn Edit.column(e: Edit, p: u64) -> u64 { column_at(e.text, e.lines[e.line_of(p)], p, 0) }
+
+/// The offset nearest to a display column on a line.
+pub fn Edit.at_column(e: Edit, line: u64, col: u64) -> u64 {
+    let p = e.lines[line]
+    let end = e.line_end(line)
+    let c: u64 = 0
+    while p < end {
+        let w: u64 = if e.text[p] == '\t' { TAB_WIDTH } else { 1 }
+        if c + w > col { return if w > 1 && col - c >= w / 2 { p + 1 } else { p } }
+        c += w
+        p = e.next(p)
+    }
+    end
+}
+
+pub fn Edit.next(e: Edit, p: u64) -> u64 {
+    let n = e.text.len()
+    if p >= n { return n }
+    if e.text[p] == '\r' && p + 1 < n && e.text[p + 1] == '\n' { return p + 2 }
+    let q = p + 1
+    while q < n && e.text[q] & 0xC0 == 0x80 { q += 1 }
+    q
+}
+
+pub fn Edit.prev(e: Edit, p: u64) -> u64 {
+    if p == 0 { return 0 }
+    let q = p - 1
+    while q > 0 && e.text[q] & 0xC0 == 0x80 { q -= 1 }
+    if e.text[q] == '\n' && q > 0 && e.text[q - 1] == '\r' { q - 1 } else { q }
+}
+
+pub fn is_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c >= 0x80
+}
+
+/// The identifier at or right before `p`; `None` between symbols.
+pub fn Edit.word_at(e: Edit, p: u64) -> Option<Sel> {
+    let n = e.text.len()
+    let lo = p
+    let hi = p
+    while hi < n && is_word_byte(e.text[hi]) { hi += 1 }
+    while lo > 0 && is_word_byte(e.text[lo - 1]) { lo -= 1 }
+    if lo == hi { .None } else { .Some(Sel { anchor: lo, caret: hi }) }
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+pub fn Edit.word_right(e: Edit, p: u64) -> u64 {
+    let n = e.text.len()
+    let q = p
+    while q < n && !is_word_byte(e.text[q]) { q = e.next(q) }
+    while q < n && is_word_byte(e.text[q]) { q += 1 }
+    q
+}
+
+pub fn Edit.word_left(e: Edit, p: u64) -> u64 {
+    let q = p
+    while q > 0 && !is_word_byte(e.text[q - 1]) { q -= 1 }
+    while q > 0 && is_word_byte(e.text[q - 1]) { q -= 1 }
+    q
+}
+
+/// First non-blank of the line; from there (or inside the indentation), the line start.
+priv fn Edit.smart_start(e: Edit, p: u64) -> u64 {
+    let line = e.line_of(p)
+    let first = e.first_text(line)
+    if p == first { e.lines[line] } else { first }
+}
+
+pub fn Edit.first_text(e: Edit, line: u64) -> u64 {
+    let p = e.lines[line]
+    let end = e.line_end(line)
+    while p < end && is_blank(e.text[p]) { p += 1 }
+    p
+}
+
+// MARK: Selections
+
+pub fn Edit.main(e: Edit) -> Sel { e.sels[std.num.min(e.primary, e.sels.len() - 1)] }
+
+pub fn Edit.select(mut e: Edit, s: Sel) {
+    let n = e.text.len()
+    e.sels = [Sel { anchor: std.num.min(s.anchor, n), caret: std.num.min(s.caret, n), goal: s.goal }]
+    e.primary = 0
+    e.whole_word = false
+}
+
+/// Sorts, and merges selections that overlap (or carets that touch a selection), like VS Code.
+pub fn Edit.set_sels(mut e: Edit, list: Vec<Sel>, primary: Sel) {
+    if list.is_empty() { return }
+    let all = list.clone()
+    all.sort_by { a, b => if a.lo() != b.lo() { if a.lo() < b.lo() { .Less } else { .Greater } }
+        else if a.hi() == b.hi() { .Equal } else if a.hi() < b.hi() { .Less } else { .Greater } }
+    let out: Vec<Sel> = []
+    for s in all {
+        if out.is_empty() { out.push(s); continue }
+        let last = out[out.len() - 1]
+        let touches = s.lo() < last.hi() || (s.lo() == last.hi() && (s.is_empty() || last.is_empty()))
+        if !touches { out.push(s); continue }
+        let hi = std.num.max(last.hi(), s.hi())
+        let forward = if last.is_empty() { s.caret >= s.anchor } else { last.caret >= last.anchor }
+        out[out.len() - 1] = if forward { Sel { anchor: last.lo(), caret: hi } } else { Sel { anchor: hi, caret: last.lo() } }
+    }
+    e.primary = out.len() - 1
+    for i in 0..out.len() { if out[i].lo() <= primary.lo() && out[i].hi() >= primary.hi() { e.primary = i; break } }
+    e.sels = out
+}
+
+pub fn Edit.collapse(mut e: Edit) {
+    let m = e.main()
+    if e.sels.len() > 1 { e.select(m) } else { e.select(Sel.at(m.caret)) }
+}
+
+pub enum Move { Left, Right, Up, Down, WordLeft, WordRight, LineStart, LineEnd, DocStart, DocEnd, Page(i64) }
+
+pub fn Edit.move_by(mut e: Edit, m: Move, extend: bool) {
+    let out: Vec<Sel> = []
+    let main = e.main()
+    let new_main = main
+    for s in e.sels {
+        let t = e.moved(s, m, extend)
+        if s == main { new_main = t }
+        out.push(t)
+    }
+    e.whole_word = false
+    e.set_sels(out, new_main)
+}
+
+priv fn Edit.moved(e: Edit, s: Sel, m: Move, extend: bool) -> Sel {
+    let p = s.caret
+    let goal = NO_GOAL
+    let to = match m {
+        .Left => if !extend && !s.is_empty() { s.lo() } else { e.prev(p) }
+        .Right => if !extend && !s.is_empty() { s.hi() } else { e.next(p) }
+        .WordLeft => e.word_left(p)
+        .WordRight => e.word_right(p)
+        .LineStart => e.smart_start(p)
+        .LineEnd => e.line_end(e.line_of(p))
+        .DocStart => 0
+        .DocEnd => e.text.len()
+        .Up | .Down | .Page(_) => {
+            let by: i64 = match m { .Up => -1, .Page(n) => n, _ => 1 }
+            goal = if s.goal == NO_GOAL { e.column(p) } else { s.goal }
+            let line = e.line_of(p).to_i64() + by
+            if line < 0 { 0 } else if line >= e.lines.len().to_i64() { e.text.len() } else { e.at_column(line.to_u64(), goal) }
+        }
+    }
+    Sel { anchor: if extend { s.anchor } else { to }, caret: to, goal }
+}
+
+// MARK: Changing the text
+
+/// Applies sorted, non-overlapping replacements as one undo step. `after` is in new offsets.
+pub fn Edit.apply(mut e: Edit, reps: Vec<Rep>, after: Vec<Sel>, primary: Sel, typing: bool = false) -> bool {
+    if e.read_only { return false }
+    let changes: Vec<Change> = []
+    let out: Vec<u8> = Vec.with_capacity(e.text.len() + 64)
+    let from: u64 = 0
+    for r in reps {
+        out.push_bytes(e.slice(from, r.at))
+        let removed: Vec<u8> = []
+        removed.push_bytes(e.slice(r.at, r.at + r.len))
+        out.push_bytes(r.text)
+        from = r.at + r.len
+        if r.len > 0 || !r.text.is_empty() { changes.push(Change { at: r.at, removed, added: r.text.clone() }) }
+    }
+    if changes.is_empty() { e.set_sels(after, primary); return false }
+    out.push_bytes(e.slice(from, e.text.len()))
+    let before = e.sels.clone()
+    e.text = move out
+    e.rev += 1
+    e.reindex()
+    e.set_sels(after, primary)
+    e.redo.clear()
+    // Typing on: one undo step per run of characters, broken by spaces and by moving the caret.
+    if typing && changes.len() == 1 && !e.undo.is_empty() {
+        let k = e.undo.len() - 1
+        let joins = e.undo[k].typing && e.undo[k].changes.len() == 1 && changes[0].removed.is_empty()
+            && e.undo[k].changes[0].at + e.undo[k].changes[0].added.len() == changes[0].at
+            && !(changes[0].added[0] == ' ' || changes[0].added[0] == '\n')
+        if joins {
+            e.undo[k].changes[0].added.push_bytes(changes[0].added)
+            e.undo[k].after = e.sels.clone()
+            return true
+        }
+    }
+    e.undo.push(Step { changes, before, after: e.sels.clone(), typing })
+    if e.undo.len() > UNDO_STEPS { e.undo.drop_front(1) }
+    true
+}
+
+/// Replaces one range and leaves the selection where the caller says.
+pub fn Edit.replace(mut e: Edit, at: u64, len: u64, text: [u8], select: Sel) -> bool {
+    let t: Vec<u8> = []
+    t.push_bytes(text)
+    e.apply([Rep { at, len, text: t }], [select], select)
+}
+
+/// One replacement per selection; every caret ends after its own new text.
+pub fn Edit.replace_each(mut e: Edit, typing: bool, f: |Sel, u64| -> Rep) {
+    let main = e.main()
+    let reps: Vec<Rep> = []
+    let after: Vec<Sel> = []
+    let new_main = main
+    let grown: i64 = 0
+    let done: u64 = 0
+    for i in 0..e.sels.len() {
+        let r = f(e.sels[i], i)
+        // Two carets deleting the same character: only once.
+        if r.at < done { r = Rep { at: done, len: if r.at + r.len > done { r.at + r.len - done } else { 0 }, text: r.text.clone() } }
+        done = r.at + r.len
+        let caret = Sel.at((r.at.to_i64() + grown).to_u64() + r.text.len())
+        grown += r.text.len().to_i64() - r.len.to_i64()
+        if e.sels[i] == main { new_main = caret }
+        after.push(caret)
+        reps.push(r)
+    }
+    let _ = e.apply(reps, after, new_main, typing)
+}
+
+pub fn Edit.insert(mut e: Edit, text: [u8], typing: bool = false) {
+    let t: Vec<u8> = []
+    t.push_bytes(text)
+    e.replace_each(typing) { s, _i => Rep { at: s.lo(), len: s.hi() - s.lo(), text: t.clone() } }
+}
+
+/// Pasting as many lines as there are carets puts one line at each; otherwise the whole text at each.
+pub fn Edit.paste(mut e: Edit, text: str) {
+    let clean = text.replace("\r\n", "\n")
+    let parts = clean.split("\n")
+    if e.sels.len() > 1 && parts.len() == e.sels.len() {
+        e.replace_each(false) { s, i => { let t: Vec<u8> = []; t.push_str(parts[i]); Rep { at: s.lo(), len: s.hi() - s.lo(), text: t } } }
+    } else { e.insert(clean) }
+}
+
+/// Selections joined with newlines; a caret alone copies its whole line.
+pub fn Edit.copied(e: Edit) -> str {
+    let parts: Vec<str> = []
+    for s in e.sels {
+        if s.is_empty() {
+            let line = e.line_of(s.caret)
+            parts.push(text_of(e.slice(e.lines[line], if e.sels.len() == 1 { e.line_stop(line) } else { e.line_end(line) })))
+        } else { parts.push(text_of(e.slice(s.lo(), s.hi()))) }
+    }
+    std.text.join(parts, "\n")
+}
+
+pub fn Edit.cut(mut e: Edit) -> str {
+    let text = e.copied()
+    if e.sels.len() == 1 && e.main().is_empty() { e.delete_lines() } else { e.insert("") }
+    text
+}
+
+pub fn Edit.newline(mut e: Edit) {
+    let pads: Vec<Vec<u8>> = []
+    for s in e.sels {
+        let line = e.line_of(s.lo())
+        let t: Vec<u8> = [10]
+        t.push_bytes(e.slice(e.lines[line], std.num.min(e.first_text(line), s.lo())))
+        pads.push(t)
+    }
+    e.replace_each(false) { s, i => Rep { at: s.lo(), len: s.hi() - s.lo(), text: pads[i].clone() } }
+}
+
+pub enum Erase { Char, Word, Line }
+
+pub fn Edit.erase(mut e: Edit, what: Erase, forward: bool) {
+    let ends: Vec<u64> = []
+    for s in e.sels {
+        let p = s.caret
+        let line = e.line_of(p)
+        ends.push(match what {
+            .Char => if forward { e.next(p) } else {
+                // Inside the indentation, Backspace removes one level of spaces.
+                let unit = e.indent_unit().len()
+                let lead = p - e.lines[line]
+                if lead > 0 && p <= e.first_text(line) && e.text[p - 1] == ' ' && e.sels.len() == 1 {
+                    let back = if lead % unit == 0 { unit } else { lead % unit }
+                    let q = p
+                    while q > p - back && e.text[q - 1] == ' ' { q -= 1 }
+                    q
+                } else { e.prev(p) }
+            }
+            .Word => if forward { e.word_right(p) } else { e.word_left(p) }
+            .Line => if forward { e.line_end(line) } else if p == e.lines[line] { e.prev(p) } else { e.lines[line] }
+        })
+    }
+    e.replace_each(false) { s, i =>
+        let (lo, hi) = if s.is_empty() { (std.num.min(s.caret, ends[i]), std.num.max(s.caret, ends[i])) } else { (s.lo(), s.hi()) }
+        Rep { at: lo, len: hi - lo, text: [] }
+    }
+}
+
+pub fn Edit.undo_step(mut e: Edit) -> bool {
+    let s = e.undo.pop() catch { _ => return false }
+    // Undo from the last change back: later offsets are not moved yet.
+    let shift: i64 = 0
+    let reps: Vec<Rep> = []
+    for c in s.changes {
+        reps.push(Rep { at: (c.at.to_i64() + shift).to_u64(), len: c.added.len(), text: c.removed.clone() })
+        shift += c.added.len().to_i64() - c.removed.len().to_i64()
+    }
+    e.rewrite(reps)
+    e.set_sels(s.before, s.before[s.before.len() - 1])
+    if s.before.len() > 1 { e.select(e.main()) }
+    e.redo.push(move s)
+    true
+}
+
+pub fn Edit.redo_step(mut e: Edit) -> bool {
+    let s = e.redo.pop() catch { _ => return false }
+    e.rewrite([Rep { at: c.at, len: c.removed.len(), text: c.added.clone() } for c in s.changes])
+    e.set_sels(s.after, s.after[s.after.len() - 1])
+    if s.after.len() > 1 { e.select(e.main()) }
+    e.undo.push(move s)
+    true
+}
+
+priv fn Edit.rewrite(mut e: Edit, reps: Vec<Rep>) {
+    let out: Vec<u8> = Vec.with_capacity(e.text.len() + 64)
+    let from: u64 = 0
+    for r in reps {
+        out.push_bytes(e.slice(from, r.at))
+        out.push_bytes(r.text)
+        from = r.at + r.len
+    }
+    out.push_bytes(e.slice(from, e.text.len()))
+    e.text = move out
+    e.rev += 1
+    e.reindex()
+}
+
+/// The text on disk is now this one.
+pub fn Edit.mark_saved(mut e: Edit, text: [u8]) {
+    e.saved.clear()
+    e.saved.push_bytes(text)
+    e.dirty = !std.bytes.eq(e.text, e.saved)
+}
+
+/// The file changed on disk. A clean tab follows it, keeping the caret; unsaved edits stay.
+pub fn Edit.reload(mut e: Edit, raw: [u8]) -> bool {
+    if e.dirty || std.bytes.eq(raw, e.saved) { return false }
+    let fresh = Edit.open(e.path, raw)
+    let line = e.line_of(e.main().caret)
+    let col = e.column(e.main().caret)
+    fresh.rev = e.rev + 1
+    fresh.scroll_x = e.scroll_x
+    fresh.scroll_y = e.scroll_y
+    if fresh.message.is_empty() { fresh.select(Sel.at(fresh.at_column(std.num.min(line, fresh.lines.len() - 1), col))) }
+    e = move fresh
+    true
+}

@@ -1,0 +1,213 @@
+/// What can happen in a window (`Msg`), the work it hands to the workers (`Job`), and what they answer (`Done`).
+namespace sightline
+
+pub enum Msg {
+    Poll
+    Refresh
+    /// Every repo, not only the open one.
+    RefreshAll
+    SelectRepo(u64)
+    RepoFilter(str)
+    ToggleOnlyChanged
+    ScrollRepos { dy: f32, view: f32 }
+    ShowPanel(Panel)
+    SelectFile(u64)
+    Step(bool)
+    ScrollFiles { dy: f32, view: f32 }
+    StageFile(u64)
+    UnstageFile(u64)
+    AskDiscard(u64)
+    Confirm
+    /// "Don't save" in the close and quit questions.
+    Refuse
+    Edit(EditCmd)
+    Tree(TreeCmd)
+    Find(FindCmd)
+    Search(SearchCmd)
+    Prompt(Prompt)
+    Pasted(str)
+    Save
+    PickLine { line: u64, extend: bool }
+    Lookup { word: str }
+    CopyRef
+    Diff(DiffCmd)
+    /// ↩ in the repo filter opens the first match; esc empties it.
+    FirstRepo
+    LeaveFilter
+    /// A repo clicked in the list: unlike `SelectRepo`, the list keeps the keyboard.
+    PickRepo(u64)
+    /// The File / Diff switch over an open file.
+    TabDiff(bool)
+    ShowFull
+    ShowCommit(str)
+    ScrollCommitFiles { dy: f32, view: f32 }
+    ScrollTabs(f32)
+    ScrollBranches { dy: f32 }
+    CopyBranch(u64)
+    CopyTreePath(u64)
+    CopyEditLine(u64)
+    PickThis(bool)
+    Travel(bool)
+    Released
+    Md(MdCmd)
+    Term(TermCmd)
+    ToggleReviewed
+    Theme
+    ToggleBlame
+    ToggleVim
+    TogglePreview
+    ToggleSide
+    TogglePanel
+    ToggleTerminal
+    FocusOn(Focus)
+    OpenExternal
+    Reveal
+    ChooseRoot
+    Rescan
+    PickScope
+    Settle
+    /// Every window, asking first for each with unsaved files.
+    Quit
+    CloseWindow
+    NewWindow
+    StageAll
+    UnstageAll
+    CommitText(str)
+    Commit
+    Sync(u8)
+    ToggleInline
+    /// `left`: the pointer is over the old side, which scrolls sideways on its own.
+    ScrollDiff { dx: f32, dy: f32, view: f32, left: bool }
+    JumpDiff { ratio: f32, view: f32 }
+    NextChange(bool)
+    SelectCommit(u64)
+    /// History of the file or folder in front, or of the whole repo again.
+    FileHistory(bool)
+    CommitNoHooks
+    /// The edge being dragged: true for the repo list's, false for the panel's.
+    Sizing(Option<bool>)
+    /// The pointer is over an edge that can be dragged.
+    Edge(Option<bool>)
+    Widen { side: bool, to: f32 }
+    SelectCommitFile(u64)
+    ScrollHistory { dy: f32, view: f32 }
+    Open(Overlay)
+    /// Opens this folder of the ⌃R list in a new window.
+    Beside(u64)
+    ForgetFolder(u64)
+    Dismiss
+    Query(str)
+    MovePick(bool)
+    Accept
+    AcceptAt(u64)
+    SelectTab(u64)
+    CloseTab(u64)
+    CloseActive
+    CycleTab(bool)
+    DismissError
+    /// Opens a right-click menu, or a button's.
+    Menu(Ctx)
+    TreeMenu(u64)
+    /// The editor got or lost the keyboard.
+    Typing(bool)
+    /// A menu's editor command: nothing happens unless the editor has the keyboard.
+    InEditor(EditCmd)
+    AskDiscardAll
+    /// Stages every conflicted file.
+    ResolveAll
+    Review(u64)
+    Hover { spot: Spot, text: str, x: f32, y: f32 }
+    Tip { text: str, x: f32, y: f32 }
+    ShowTip
+    Note(EditCmd)
+    NoteOn(bool)
+    NoteUp
+    CloseOthers(u64)
+    CloseRight(u64)
+    CloseAll
+    KeepOpen(str)
+    CopyText(str)
+    /// The same without saying so: for selections.
+    CopyQuiet(str)
+    Zoom(ZoomCmd)
+    OpenPath(str)
+    ExternalPath(str)
+    RevealPath(str)
+    HistoryOf(str)
+    SetTheme(str)
+    SetSort(str)
+    SetTermColors(str)
+    SetEditor(str)
+    /// Opens what is on screen in this editor, just once.
+    OpenWith(str)
+    Website
+}
+
+/// Work for the background thread.
+pub enum Job {
+    Scan { root: str }
+    StatusAll { paths: Vec<str> }
+    StatusOf { repo: u64, path: str }
+    Diff { ticket: u64, path: str, file: FileChange, full: bool }
+    CommitDiff { ticket: u64, path: str, commit: Commit, file: CommitFile }
+    ReadRaw { path: str }
+    Save { path: str, text: Vec<u8>, close: bool }
+    ListDirs { repo: str, dirs: Vec<str> }
+    MoveFiles { pairs: Vec<(str, str)> }
+    TrashFiles { paths: Vec<str> }
+    Create { path: str, folder: bool }
+    Search { ticket: u64, spec: SearchSpec, repos: Vec<u64>, paths: Vec<str> }
+    Blame { repo: str, path: str, text: Vec<u8>, rev: u64, scratch: str }
+    OpenExternal { repo: str, path: str, line: u64, editor: str }
+    Reveal { path: str }
+    ChooseRoot
+    /// Which of these folders are gone?
+    FindGone { paths: Vec<str> }
+    OpenUrl { url: str }
+    Log { repo: u64, path: str, skip: u64, of: str }
+    CommitFiles { path: str, commit: Commit }
+    OneCommit { repo: u64, path: str, sha: str }
+    /// Reads a picture for the Markdown preview. `from` is where it is: a path, an address or `diagram:<ticket>`.
+    Picture { key: str, from: str }
+    Branches { path: str }
+    Index { repos: Vec<Repo> }
+    Act { repo: u64, path: str, act: Act, path_env: str }
+    LoginPath { program: str }
+}
+
+pub enum Act {
+    Stage(Vec<str>)
+    Unstage(Vec<str>)
+    Discard { tracked: Vec<str>, untracked: Vec<str> }
+    Commit { message: str, hooks: bool, stage: Vec<str> }
+    Switch(Branch)
+    Sync { op: SyncOp, has_upstream: bool }
+}
+
+pub enum Done {
+    LoginPath(str)
+    Changed(Vec<str>)
+    Repos(Vec<Repo>)
+    Status { repo: u64, status: Status, prints: Vec<str> }
+    Raw { path: str, raw: Vec<u8>, ok: bool }
+    Saved { path: str, text: Vec<u8>, close: bool, error: str }
+    Dir { path: str, entries: Vec<Entry> }
+    Listed
+    Moved { pairs: Vec<(str, str)>, error: str }
+    Created { path: str, folder: bool, error: str }
+    Found { ticket: u64, files: Vec<FileMatches>, total: u64, error: str }
+    Blame(Blame)
+    Root(str)
+    Gone(Vec<str>)
+    Ran(str)
+    Doc { ticket: u64, doc: DiffDoc, colors: Colors }
+    Log { repo: u64, skip: u64, of: str, commits: Vec<Commit>, unpushed: Vec<str> }
+    Files { sha: str, files: Vec<CommitFile>, body: str }
+    OneCommit { repo: u64, found: Vec<Commit> }
+    Picture(Pixels)
+    Branches(Vec<Branch>)
+    Index(FileIndex)
+    Acted { repo: u64, error: str, committed: bool }
+    /// A read failed; the last good state stays on screen.
+    Failed(str)
+}

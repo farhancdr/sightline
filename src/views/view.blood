@@ -1,0 +1,56 @@
+/// The whole window: its columns, what lies over them, and the shortcuts.
+namespace sightline
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let l = a.light
+    let w = v.width()
+    let h = v.height()
+    shortcuts(a, mut v)
+    let root = v.style(ui.Style { bg: .Some(rgb(l, CANVAS)) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.row("cols", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if a.set.sidebar { sidebar(a, l, mut v, h); grip(a, l, mut v, true, h) }
+            if a.set.panel { panel(a, l, mut v, h); grip(a, l, mut v, false, h) }
+            detail(a, l, mut v, std.f32.max(w - (if a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }) - (if a.set.panel { a.set.panel_w + GRIP } else { 0.0 }), 200.0), h)
+        }
+        if a.overlay == .Files || a.overlay == .Branches || a.overlay == .Folders { picker(a, l, mut v, w, h) }
+        if a.overlay == .Ask { question(a, l, mut v, w, h) }
+        if a.overlay == .Picture { draw_zoom(a, l, mut v, w, h) }
+        if a.overlay == .Prompt { prompt_box(a, l, mut v, w, h) }
+        draw_tip(a, mut v, w, h)
+    }
+}
+
+pub fn shortcuts(a: App, mut v: ui.View<Msg>) {
+    for m in move a.menu_items() {
+        if m.place == "Toolbar" { continue }
+        if menu_key(m.key) is .Some(k) { v.key(k, menu_mods(m.mods), move m.msg) }
+    }
+    // Not in the menu bar's table: there it would be taken from the shell's history search and Vim's redo.
+    v.key(.Char { ch: 'r' }, ui.Mods { ctrl: true }, .Open(.Folders))
+    v.key(.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+    v.key(.Down, ui.Mods { cmd: true }, .NextChange(true))
+    v.key(.Up, ui.Mods { cmd: true }, .NextChange(false))
+    v.key(.Down, ui.Mods {}, .Step(true))
+    v.key(.Up, ui.Mods {}, .Step(false))
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+}
+
+/// The edge that resizes the column on its left, with a handle in the middle like the Swift app's.
+pub fn grip(a: App, l: bool, mut v: ui.View<Msg>, side: bool, h: f32) {
+    let on = a.sizing == .Some(side) || (a.sizing is .None && a.edge == .Some(side))
+    let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)) })
+    v.col(if side { "grip-side" } else { "grip-panel" }, ui.Box { w: fixed(GRIP), h: .Fill, style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: if on { ui.Rect.new(3.0, 0.0, 2.0, h) } else { ui.Rect.new(3.5, 0.0, 1.0, h) }, fill: rgb(l, if on { ACCENT } else { BORDER }) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, h / 2.0 - 16.0, 4.0, 32.0), fill: rgb(l, if on { ACCENT } else { BORDER }), radius: 2.0 })
+    }
+    // From the pointer's place in the window: the edge moves while it is dragged, so distances from it drift.
+    let from = if !side && a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }
+    v.on_input { move ev => match ev.kind {
+        .Down { button: .Left, .. } => .Send(.Sizing(.Some(side)))
+        .Move => if a.sizing == .Some(side) { .Send(.Widen { side, to: ev.rect.x + ev.x - GRIP / 2.0 - from }) } else if a.sizing is .None && a.edge != .Some(side) { .Send(.Edge(.Some(side))) } else { .Pass }
+        .Leave => if a.edge == .Some(side) { .Send(.Edge(.None)) } else { .Pass }
+        .Up { .. } | .Cancel => .Send(.Sizing(.None))
+        _ => .Pass
+    } }
+}

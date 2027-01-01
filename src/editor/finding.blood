@@ -1,0 +1,58 @@
+/// The find bar of the open file.
+namespace sightline
+
+pub enum FindCmd { Open(bool), Text(str), With(str), Step(bool), Case, One, All, FromSelection, Close }
+
+pub struct Finder {
+    pub open: bool = false
+    pub replacing: bool = false
+    pub text: str = ""
+    pub with: str = ""
+    pub case: bool = false
+    pub at: u64 = 0
+}
+
+pub const FIND_H: f32 = 36.0
+pub fn App.find_h(a: App) -> f32 { if a.finder.replacing { FIND_H * 2.0 } else { FIND_H } }
+pub fn App.found(a: App) -> Vec<Sel> { match a.active_ix() { .Some(i) => a.edits[i].find_all(a.finder.text, a.finder.case), .None => [] } }
+
+pub fn App.find_cmd(mut a: App, move c: FindCmd) {
+    let .Some(i) = a.active_ix() else { return }
+    match move c {
+        .Open(replacing) => {
+            a.finder.open = true
+            a.finder.replacing = replacing
+            a.take_selection(i)
+            a.focus = .Find
+        }
+        .FromSelection => a.take_selection(i)
+        .Close => { a.finder.open = false; a.focus = .Editor }
+        .Case => a.finder.case = !a.finder.case
+        .With(t) => a.finder.with = move t
+        .Text(t) => {
+            a.finder.text = move t
+            // Search from where the selection starts, so typing more keeps the same match.
+            let s = a.edits[i].main().lo()
+            a.edits[i].select(Sel.at(s))
+            let all = a.found()
+            a.finder.at = a.edits[i].find_step(all, true)
+            a.reveal_caret(i)
+        }
+        .Step(forward) => { let all = a.found(); a.finder.at = a.edits[i].find_step(all, forward); a.reveal_caret(i) }
+        .One => {
+            let all = a.found()
+            let m = a.edits[i].main()
+            for s in all { if s.lo() == m.lo() && s.hi() == m.hi() && !m.is_empty() { a.edits[i].insert(a.finder.with); a.edited(i); break } }
+            let left = a.found()
+            a.finder.at = a.edits[i].find_step(left, true)
+            a.reveal_caret(i)
+        }
+        .All => { let all = a.found(); a.edits[i].replace_all(all, a.finder.with); a.finder.at = 0; a.edited(i) }
+    }
+}
+
+priv fn App.take_selection(mut a: App, i: u64) {
+    let m = a.edits[i].main()
+    if m.is_empty() || a.edits[i].line_of(m.lo()) != a.edits[i].line_of(m.hi()) { return }
+    a.finder.text = text_of(a.edits[i].slice(m.lo(), m.hi()))
+}

@@ -1,0 +1,103 @@
+/// Command line options, and putting the window in the state they ask for.
+namespace sightline
+
+priv struct Options {
+    root: str = ""
+    shot: str = ""
+    select: str = ""
+    query: str = ""
+    history: bool = false
+    repo: str = ""
+    inline: bool = false
+    ready: bool = false
+    theme: str = ""
+    open: str = ""
+    panel: str = ""
+    grep: str = ""
+    /// The pointer on a row, like "row:3", "tree:2" or "line:5"; the row's tooltip is its text after a comma.
+    hover: str = ""
+    /// "files", "branches" or "folders".
+    picker: str = ""
+    /// How far down the Markdown preview is.
+    scroll: str = ""
+    term: str = ""
+    preview: bool = false
+    /// For `swift/bench/load.sh`: scrolls the open diff or file for 5 seconds, one step a frame, and says how that went.
+    glide: bool = false
+}
+
+priv fn options() -> Options needs { std.sys.Env } {
+    let o = Options {}
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        i += 1
+        let value = std.sys.Env.arg(i) ?? ""
+        match a {
+            "--shot" => { o.shot = value; i += 1 }
+            "--select" => { o.select = value; i += 1 }
+            "--repo" => { o.repo = value; i += 1 }
+            "--query" => { o.query = value; i += 1 }
+            "--theme" => { o.theme = value; i += 1 }
+            "--open" => { o.open = value; i += 1 }
+            "--panel" => { o.panel = value; i += 1 }
+            "--grep" => { o.grep = value; i += 1 }
+            "--hover" => { o.hover = value; i += 1 }
+            "--scroll" => { o.scroll = value; i += 1 }
+            "--picker" => { o.picker = value; i += 1 }
+            "--term" => { o.term = value; i += 1 }
+            "--preview" => o.preview = true
+            "--glide" => o.glide = true
+            "--history" => o.history = true
+            "--inline" => o.inline = true
+            "--ready" => o.ready = true
+            _ => o.root = a
+        }
+    }
+    o
+}
+
+/// Three seconds to load, then 5 seconds of scrolling 40 points a frame. Called once per refresh of the screen.
+pub struct Glide { from: u64 = 0, times: Vec<u64> = [], shown: i32 = 0, done: bool = false }
+
+/// False once it is over.
+pub fn Glide.step(mut g: Glide, mut a: App) -> bool needs { std.sys.Clock, std.sys.Stdio, MacUi } {
+    if g.done { return false }
+    let now = std.sys.Clock.now()
+    if g.from == 0 { g.from = now + 3_000_000_000 }
+    if now < g.from { return true }
+    let at: f32 = 0.0
+    if a.active_ix() is .Some(i) && a.panel == .Files { a.edits[i].scroll_y += 40.0; at = a.edits[i].scroll_y } else { a.update(.ScrollDiff { dx: 0.0, dy: 40.0, view: a.diff_view, left: false }); at = a.scroll_y }
+    if g.times.is_empty() { g.shown = MacUi.shown(); let _ = try std.sys.Stdio.write_out("glide begin\n") }
+    g.times.push(now)
+    if now - g.from < 5_000_000_000 { return true }
+    g.done = true
+    let text = "glide end ${at.to_u64()} ${MacUi.shown() - g.shown}"
+    for i in 1..g.times.len() { text.push(" ${(g.times[i] - g.times[i - 1]) / 1000}") }
+    let _ = try std.sys.Stdio.write_out("$text\n")
+    false
+}
+
+/// Puts the window in the state the command line asks for.
+priv fn stage_view(mut a: App, o: Options) {
+    let pick: Option<u64> = .None
+    for i in 0..a.repos.len() { if pick is .None && (a.repos[i].rel.is_empty() || a.repos.len() == 1) { pick = .Some(i) } }
+    for i in 0..a.repos.len() { if !o.repo.is_empty() && a.repos[i].rel == o.repo { pick = .Some(i) } }
+    a.update(.SelectRepo(pick ?? 0))
+    if !o.select.is_empty() { a.sel_path = o.select.clone(); a.reveal = true }
+    match o.panel { "files" => a.update(.ShowPanel(.Files)), "search" => a.update(.ShowPanel(.Search)), _ => () }
+    if !o.open.is_empty() {
+        let parts = o.open.split(":")
+        a.open_at(Loc { path: "${a.root}/${parts[0]}", line: if parts.len() > 1 { number(parts[1]) } else { 0 } }, false)
+    }
+    if !o.grep.is_empty() { a.update(.ShowPanel(.Search)); a.find.spec.text = o.grep.clone(); a.run_search() }
+    if !o.term.is_empty() { a.set.terminal = true; a.term_in.push(.Commit { text: "${o.term}\r", composed: false }) }
+    if o.preview { a.set.preview = true }
+    if o.history { a.update(.ShowPanel(.History)) }
+    if o.picker == "branches" { a.update(.Open(.Branches)) } else if o.picker == "files" { a.update(.Open(.Files)) } else if o.picker == "folders" { a.update(.Open(.Folders)) }
+    if !o.hover.is_empty() {
+        let parts = o.hover.split(":")
+        let n = if parts.len() > 1 { number(parts[1]) } else { 0 }
+        a.hover = match parts[0] { "row" => .Row(n), "tree" => .Tree(n), "tab" => .Tab(n), "head" => .Head(n), "line" => .Line { side: if a.active_ix().is_some() { 0 } else { 2 }, row: n }, _ => .None }
+    }
+    if !o.query.is_empty() { a.update(.Open(.Files)); a.update(.Query(o.query.clone())) }
+}

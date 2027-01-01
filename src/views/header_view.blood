@@ -1,0 +1,141 @@
+/// The bar above a file or a diff.
+namespace sightline
+
+/// "Copied …" and the like, cut at its start.
+priv fn toast(a: App, l: bool, mut v: ui.View<Msg>, room: f32) -> f32 {
+    if a.notice.is_empty() || room < 60.0 { return 0.0 }
+    let font = ui.Font.sized(11.0, ui.FACE_REGULAR)
+    let text = cut(mut v, a.notice, font, std.f32.min(room, 380.0) - 22.0)
+    let color = if a.notice_ok { ADDED } else { MODIFIED }
+    symbol(l, mut v, "oki", if a.notice_ok { "checkmark.circle.fill" } else { "exclamationmark.circle" }, 14.0, 11.5, color)
+    v.text("ok", text, text_style(l, mut v, 11.0, ui.FACE_REGULAR, color))
+    v.measure_text(text, font) + 32.0
+}
+
+/// "Open in …" with the arrow that picks another editor, and Reveal in Finder.
+priv fn open_buttons(a: App, mut v: ui.View<Msg>) {
+    v.row("ext", ui.Box { w: .Hug, h: fixed(22.0), align: .Center }) { mut v =>
+        icon_button(a, mut v, "open", "arrow.up.forward.app", "Open this repo in ${a.editor_name()}, at this file and line (⇧⌘E). Click the arrow to choose an editor.", MUTED, .OpenExternal, 24.0, 13.0)
+        if a.editors.len() > 1 { icon_button(a, mut v, "which", "chevron.down", "Choose an editor", MUTED, .Menu(.Editors), 14.0, 8.0) }
+        icon_button(a, mut v, "reveal", "folder", "Reveal in Finder (⌥⌘R)", MUTED, .Reveal, 24.0, 12.5)
+    }
+}
+
+priv fn vim_color(status: str) -> u32 {
+    if status.starts_with("INSERT") { ADDED } else if status.starts_with("VISUAL") || status.starts_with("V-LINE") { MODIFIED }
+    else if status.starts_with(":") || status.starts_with("/") || status.starts_with("?") { TEXT } else { ACCENT }
+}
+
+pub fn language_name(path: str) -> str {
+    let base = base_name(path)
+    if base.starts_with("Dockerfile") { return "Dockerfile" }
+    if base == "Makefile" || base == "makefile" { return "Makefile" }
+    match language_of(path) {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => "TypeScript", "go" => "Go", "rs" => "Rust", "py" => "Python", "swift" => "Swift", "blood" => "Blood"
+        "java" | "kt" | "kts" | "cs" | "scala" => "JVM / C#", "c" | "h" | "cpp" | "cc" | "hpp" | "m" | "mm" => "C / C++", "sh" | "bash" | "zsh" => "Shell"
+        "json" | "jsonc" => "JSON", "yml" | "yaml" => "YAML", "toml" | "ini" => "TOML", "css" | "scss" | "less" => "CSS", "sql" => "SQL", "rb" => "Ruby"
+        "php" => "PHP", "tf" | "hcl" => "HCL", "graphql" | "proto" | "prisma" => "Schema", "lua" => "Lua", "md" | "mdx" | "markdown" => "Markdown"
+        "html" | "xml" | "svg" | "vue" | "svelte" | "plist" => "Markup", "env" | "conf" | "properties" => "Config", _ => "Plain Text"
+    }
+}
+
+/// Over an open file, whether its text or its diff shows.
+priv fn file_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+    let path = a.tabs.active
+    let rel = a.short_path(path)
+    let changed = a.change_of(rel).is_some()
+    let dirty = a.is_dirty(path)
+    v.row("head", ui.Box { w: fixed(w), h: fixed(TOP_H), gap: 7.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TOP_H - 1.0, w, 1.0), fill: rgb(l, BORDER) })
+        let mono = ui.Font.sized(12.0, ui.FACE_MONO)
+        let small = ui.Font.sized(11.0, ui.FACE_REGULAR)
+        let room = w - 20.0 - 62.0 - 14.0 - 31.0
+        if a.editors.len() > 1 { room -= 14.0 }
+        if dirty { v.row("dot", ui.Box { w: fixed(7.0), h: fixed(7.0) }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 7.0, 7.0), fill: rgb(l, TEXT), radius: 3.5 }) }; tip_on(a, mut v, "Unsaved changes"); room -= 14.0 + 48.0 }
+        let kind = language_name(path)
+        room -= v.measure_text(kind, small) + 7.0
+        let place = ""
+        let vim = ""
+        if a.active_ix() is .Some(i) {
+            let p = a.edits[i].main().caret
+            let more = if a.edits[i].sels.len() > 1 { "  ·  ${a.edits[i].sels.len()} cursors" } else { "" }
+            if !a.previewing() { place = "Ln ${a.edits[i].line_of(p) + 1}, Col ${a.edits[i].column(p) + 1}$more" }
+            if a.set.vim && !a.previewing() { vim = a.vim.status() }
+        }
+        if a.tab_diff { room -= diff_tools_w(a) }
+        if !vim.is_empty() { room -= v.measure_text(vim, ui.Font.sized(11.0, ui.FACE_MONO)) + 19.0 }
+        if !place.is_empty() { room -= v.measure_text(place, small) + 7.0 }
+        if changed { room -= 92.0 }
+        if is_markdown(path) { room -= 31.0 }
+        let name = cut(mut v, rel, mono, std.f32.max(room, 90.0))
+        v.text("path", name, text_style(l, mut v, 12.0, ui.FACE_MONO, TEXT))
+        v.text("lang", kind, text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED))
+        if !vim.is_empty() {
+            let c = vim_color(vim)
+            v.row("vim", ui.Box { w: .Hug, h: fixed(18.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 4.0, bg: .Some(rgba(l, c, 0.15)) }) }) { mut v => v.text("t", vim, text_style(l, mut v, 11.0, ui.FACE_MONO, c)) }
+            tip_on(a, mut v, "Vim mode (View → Vim Mode)")
+        }
+        v.spacer("gap", .Fill, fixed(1.0))
+        let left = room - v.measure_text(name, mono) - 14.0
+        let _ = toast(a, l, mut v, left)
+        if !place.is_empty() { v.text("at", place, text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED)) }
+        if dirty { chip(l, mut v, "save", "Save", true, .Save); tip_on(a, mut v, "Save (⌘S)") }
+        if is_markdown(path) {
+            let shown = a.set.preview && !a.tab_diff
+            icon_button(a, mut v, "md", if shown { "eye.fill" } else { "eye" }, if shown { "Show Source (⇧⌘V)" } else { "Open Preview (⇧⌘V)" }, if shown { ACCENT } else { MUTED }, .TogglePreview)
+        }
+        icon_button(a, mut v, "hist", "clock.arrow.circlepath", "Show File History (⇧⌘H)", MUTED, .FileHistory(true))
+        open_buttons(a, mut v)
+        if a.tab_diff { diff_tools(a, l, mut v) }
+        if changed { segments(a, mut v, "which", [("File", "The file, to edit"), ("Diff", "What changed in it")], if a.tab_diff { 1 } else { 0 }, false, [.TabDiff(false), .TabDiff(true)]) }
+    }
+}
+
+priv fn diff_tools_w(a: App) -> f32 { (if a.doc.message.is_empty() && !a.doc_title.is_empty() { 148.0 } else { 0.0 }) + 66.0 + (if a.doc.truncated { 100.0 } else { 0.0 }) }
+
+/// Counts, previous / next change, and side by side or inline.
+priv fn diff_tools(a: App, l: bool, mut v: ui.View<Msg>) {
+    if a.doc.message.is_empty() && !a.doc_title.is_empty() {
+        if a.doc.truncated && !a.sel_path.is_empty() && !a.full_diff { chip(l, mut v, "full", "Show full diff", true, .ShowFull) }
+        v.text("adds", "+${a.doc.additions}", text_style(l, mut v, 11.5, ui.FACE_SEMIBOLD, ADDED))
+        v.text("dels", "−${a.doc.deletions}", text_style(l, mut v, 11.5, ui.FACE_SEMIBOLD, DELETED))
+        v.row("steps", ui.Box { w: .Hug, h: fixed(22.0), align: .Center }) { mut v =>
+            icon_button(a, mut v, "prev", "arrow.up", "Previous Change (⌘↑)", ACCENT, .NextChange(false), 22.0, 12.0)
+            icon_button(a, mut v, "next", "arrow.down", "Next Change (⌘↓)", ACCENT, .NextChange(true), 22.0, 12.0)
+        }
+    }
+    segments(a, mut v, "mode", [("rectangle.split.2x1", "Side by Side"), ("rectangle", "Inline")], if a.set.inline { 1 } else { 0 }, true, [if a.set.inline { .ToggleInline } else { .Poll }, if a.set.inline { .Poll } else { .ToggleInline }])
+}
+
+/// Icon, name and folder of the file a diff is about; answers the width it took.
+priv fn diff_title(a: App, l: bool, mut v: ui.View<Msg>, path: str, room: f32) -> f32 {
+    let bold = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+    let small = ui.Font.sized(11.0, ui.FACE_REGULAR)
+    let name = cut(mut v, base_name(path), bold, std.f32.max(room, 60.0), true)
+    let used = v.measure_text(name, bold)
+    v.text("name", name, text_style(l, mut v, 12.5, ui.FACE_MEDIUM, TEXT))
+    let d = dir_name(path)
+    let folder = if d.is_empty() || room - used < 40.0 { "" } else { cut(mut v, d[0..d.len() - 1].clone(), small, room - used - 10.0) }
+    if !folder.is_empty() { v.text("dir", folder, text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED)); used += v.measure_text(folder, small) + 8.0 }
+    used
+}
+
+/// Over the diff of a working-tree change.
+priv fn diff_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+    v.row("head", ui.Box { w: fixed(w), h: fixed(TOP_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TOP_H - 1.0, w, 1.0), fill: rgb(l, BORDER) })
+        if a.sel_path.is_empty() { return }
+        symbol(l, mut v, "type", file_icon(a.sel_path), 18.0, 13.0, MUTED)
+        let where = match a.sel_area { .Conflicted => "Merge Conflict", .Staged => "Staged", .Unstaged => "Changes", .Untracked => "Untracked" }
+        let seen = a.selected_reviewed()
+        let room = w - 20.0 - 26.0 - 70.0 - 24.0 - (if seen { 80.0 } else { 108.0 }) - (if a.editors.len() > 1 { 84.0 } else { 70.0 }) - 32.0 - diff_tools_w(a)
+        let used = diff_title(a, l, mut v, a.sel_path, room)
+        badge(l, mut v, "area", where, if a.sel_area == .Conflicted { CONFLICT } else { MUTED })
+        v.spacer("gap", .Fill, fixed(1.0))
+        let _ = toast(a, l, mut v, room - used)
+        label_button(a, mut v, "seen", if seen { "checkmark.square.fill" } else { "square" }, if seen { "Reviewed" } else { "Mark Reviewed" }, "Toggle reviewed (⌥⌘V). Marking moves to the next unreviewed file.", if seen { ADDED } else { MUTED }, .ToggleReviewed)
+        icon_button(a, mut v, "hist", "clock.arrow.circlepath", "Show File History (⇧⌘H)", MUTED, .FileHistory(true))
+        open_buttons(a, mut v)
+        diff_tools(a, l, mut v)
+    }
+}

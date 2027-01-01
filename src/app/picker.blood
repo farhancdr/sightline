@@ -1,0 +1,51 @@
+/// ⌘P and the branch picker (`folders` has the third list): what they list and what choosing does.
+namespace sightline
+
+pub fn App.search(mut a: App) {
+    a.pick = 0
+    a.branch_scroll = 0.0
+    a.hits = if a.overlay == .Files { a.index.search(a.query, if a.pick_here { a.repo } else { .None }, 60) } else { [] }
+    if a.overlay == .Branches {
+        // Return switches to the first match that isn't already checked out.
+        let rows = a.branch_rows()
+        a.pick = rows.find_index({ b => !a.branches[b].current }) ?? 0
+    }
+}
+
+/// Branches matching the picker's text, local ones first.
+pub fn App.branch_rows(a: App) -> Vec<u64> {
+    let q = std.text.ascii_lower_str(a.query.trim())
+    let out: Vec<u64> = []
+    for remote in [false, true] {
+        for i in 0..a.branches.len() { if a.branches[i].remote == remote && (q.is_empty() || std.text.ascii_lower_str(a.branches[i].name).contains(q)) { out.push(i) } }
+    }
+    out
+}
+
+pub fn App.accept(mut a: App, at: u64) {
+    if a.overlay == .Folders { a.pick_folder(at, false) }
+    else if a.overlay == .Files {
+        let list = a.picks()
+        if at >= list.len() { return }
+        a.overlay = .None
+        a.open_in_files(Loc { path: "${a.root}/${list[at]}", line: 0 }, false)
+    } else if a.overlay == .Branches {
+        let rows = a.branch_rows()
+        if at >= rows.len() || a.acting { return }
+        let b = a.branches[rows[at]].clone()
+        // The picker stays, saying "Switching…", until git answers.
+        if !b.current { a.act(.Switch(move b)) }
+    }
+}
+
+pub fn App.note_recent(mut a: App, path: str) {
+    let list: Vec<str> = [path.clone()]
+    for p in a.recent { if p != path && list.len() < 15 { list.push(p.clone()) } }
+    a.recent = move list
+}
+
+/// The paths ⌘P lists, workspace-relative: matches, or the recently opened files while nothing is typed.
+pub fn App.picks(a: App) -> Vec<str> {
+    if !a.query.trim().is_empty() { return [a.index.path(h.entry) for h in a.hits] }
+    [a.root_path(p) for p in a.recent if !a.pick_here || a.repo is .None || a.repo_of(p) == a.repo]
+}

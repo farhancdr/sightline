@@ -1,0 +1,121 @@
+/// The search panel: what to look for, the results and ⌘-click on a name.
+namespace sightline
+
+pub enum SearchCmd { Text(str), Include(str), Exclude(str), Case, Word, Regex, Everywhere, Filters, FoldAll, Run, Open(u64), Fold(u64), Scroll { dy: f32, view: f32 } }
+
+pub struct SearchSpec {
+    pub text: str = ""
+    pub include: str = ""
+    pub exclude: str = ""
+    pub case: bool = false
+    pub word: bool = false
+    pub regex: bool = false
+}
+
+pub struct Match { pub line: u64, pub col: u64, pub text: str, pub spans: Vec<Slot> = [] }
+pub struct FileMatches { pub repo: u64, pub path: str, pub hits: Vec<Match>, pub folded: bool = false }
+
+pub struct Search {
+    pub spec: SearchSpec = SearchSpec {}
+    pub everywhere: bool = false
+    pub ticket: u64 = 0
+    pub running: bool = false
+    pub ran: bool = false
+    pub error: str = ""
+    pub files: Vec<FileMatches> = []
+    pub total: u64 = 0
+    pub scroll: f32 = 0.0
+    /// The include and exclude fields are shown.
+    pub filters: bool = false
+    /// The match that was opened: its file and its place there.
+    pub open: Option<(u64, u64)> = .None
+}
+
+pub const MATCH_ROW: f32 = 22.0
+
+@derive(Copy)
+pub enum MatchRow { File(u64), Hit { file: u64, hit: u64 } }
+
+pub fn Search.rows(s: Search) -> Vec<MatchRow> {
+    let out: Vec<MatchRow> = []
+    for f in 0..s.files.len() {
+        out.push(.File(f))
+        if s.files[f].folded { continue }
+        for h in 0..s.files[f].hits.len() { out.push(.Hit { file: f, hit: h }) }
+    }
+    out
+}
+
+pub fn App.run_search(mut a: App) {
+    a.find.ticket += 1
+    a.find.files.clear()
+    a.find.total = 0
+    a.find.error = ""
+    a.find.scroll = 0.0
+    a.find.open = .None
+    if a.find.spec.text.is_empty() { a.find.running = false; a.find.ran = false; return }
+    a.find.running = true
+    a.find.ran = true
+    let repos: Vec<u64> = if a.find.everywhere { [i for i in 0..a.repos.len()] } else { match a.repo { .Some(r) => [r], .None => [] } }
+    let paths: Vec<str> = [a.repos[r].path.clone() for r in repos]
+    a.send(.Search { ticket: a.find.ticket, spec: a.find.spec.clone(), repos, paths })
+}
+
+pub fn App.search_cmd(mut a: App, move c: SearchCmd) {
+    match move c {
+        .Text(t) => a.find.spec.text = move t
+        .Include(t) => a.find.spec.include = move t
+        .Exclude(t) => { a.find.spec.exclude = t.clone(); a.set.exclude = move t; a.set_dirty = true }
+        .Case => { a.find.spec.case = !a.find.spec.case; a.run_search() }
+        .Word => { a.find.spec.word = !a.find.spec.word; a.run_search() }
+        .Regex => { a.find.spec.regex = !a.find.spec.regex; a.run_search() }
+        .Everywhere => { a.find.everywhere = !a.find.everywhere; a.run_search() }
+        .Filters => a.find.filters = !a.find.filters
+        .FoldAll => {
+            let some = false
+            for m in a.find.files { if m.folded { some = true } }
+            for i in 0..a.find.files.len() { a.find.files[i].folded = !some }
+            a.find.scroll = 0.0
+        }
+        .Run => a.run_search()
+        .Fold(f) => a.find.files[f].folded = !a.find.files[f].folded
+        .Scroll { dy, view } => a.find.scroll = clamp_scroll(a.find.scroll + dy, a.find.rows().len().to_f32() * MATCH_ROW, view)
+        .Open(row) => {
+            let rows = a.find.rows()
+            if row >= rows.len() { return }
+            match rows[row] {
+                .File(f) => a.find.files[f].folded = !a.find.files[f].folded
+                .Hit { file, hit } => {
+                    a.find.open = .Some((file, hit))
+                    let f = a.find.files[file].clone()
+                    let m = f.hits[hit].clone()
+                    let len = if m.spans.is_empty() { 0 } else { m.spans[0].len }
+                    a.open_at(Loc { path: "${a.repos[f.repo].path}/${f.path}", line: m.line, col: m.col, len }, true)
+                }
+            }
+        }
+    }
+}
+
+/// ⌘-click and `gd`: this exact name, in files of the same language.
+pub fn App.lookup(mut a: App, word: str, path: str) {
+    a.panel = .Search
+    a.set.panel = true
+    a.find.spec.text = word.clone()
+    a.find.spec.case = true
+    a.find.spec.word = true
+    a.find.spec.regex = false
+    a.find.spec.include = same_language(path)
+    a.find.spec.exclude = "node_modules, dist"
+    a.find.everywhere = false
+    a.run_search()
+}
+
+pub fn same_language(path: str) -> str {
+    match language_of(path) {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" => "*.ts, *.tsx, *.js, *.jsx, *.mjs, *.cjs, *.vue, *.svelte"
+        "c" | "h" | "cpp" | "cc" | "hpp" | "m" | "mm" => "*.c, *.h, *.cpp, *.cc, *.hpp, *.m, *.mm"
+        "kt" | "java" => "*.kt, *.java"
+        x => if base_name(path).contains(".") { "*.$x" } else { "" }
+    }
+}

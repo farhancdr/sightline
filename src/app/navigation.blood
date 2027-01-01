@@ -1,0 +1,63 @@
+/// Places in files: back and forward, `path:line` references, and paths as they are shown.
+namespace sightline
+
+/// A place to come back to with ⌥-.
+@derive(Eq)
+pub struct Loc { pub path: str, pub line: u64 = 1, pub col: u64 = 1, pub len: u64 = 0 }
+
+pub fn App.here(a: App) -> Option<Loc> {
+    let .Some(i) = a.active_ix() else { return .None }
+    let p = a.edits[i].main().caret
+    let line = a.edits[i].line_of(p)
+    .Some(Loc { path: a.edits[i].path.clone(), line: line + 1, col: p - a.edits[i].lines[line] + 1 })
+}
+
+pub fn App.remember(mut a: App) {
+    let .Some(at) = a.here() else { return }
+    while a.trail.len() > a.trail_at { let _ = try a.trail.pop() }
+    if a.trail.is_empty() || a.trail[a.trail.len() - 1] != at { a.trail.push(at) }
+    a.trail_at = a.trail.len()
+}
+
+pub fn App.travel(mut a: App, forward: bool) {
+    if forward {
+        if a.trail_at + 1 >= a.trail.len() { return }
+        a.trail_at += 1
+    } else {
+        if a.trail_at == 0 { return }
+        // Leaving the newest place: keep it, so ⌥= can come back.
+        if a.trail_at == a.trail.len() { if a.here() is .Some(at) { a.trail.push(at) } }
+        a.trail_at -= 1
+    }
+    let to = a.trail[a.trail_at].clone()
+    a.open_at(to, true, false)
+}
+
+/// `path:line` for the caret, the selection, or the lines picked in a diff.
+pub fn App.copy_reference(mut a: App) {
+    if a.active_ix() is .Some(i) {
+        let (first, last) = a.edits[i].line_block(a.edits[i].main())
+        a.clip = .Some(reference(a.root_path(a.edits[i].path), first + 1, last + 1))
+    } else if !a.diff_path().is_empty() {
+        let path = a.root_path("${a.repo_path()}/${a.diff_path()}")
+        a.clip = .Some(if a.pick_from == 0 { path } else { reference(path, std.num.min(a.pick_from, a.pick_to), std.num.max(a.pick_from, a.pick_to)) })
+    } else { return }
+    a.say("Copied ${a.clip ?? ""}")
+}
+
+/// Path inside the workspace, as references are written.
+pub fn App.root_path(a: App, path: str) -> str {
+    if path.starts_with("${a.root}/") { path[a.root.len() + 1..path.len()].clone() } else { path.clone() }
+}
+
+/// Path inside its repo.
+pub fn App.short_path(a: App, path: str) -> str {
+    match a.repo_of(path) { .Some(r) => path[a.repos[r].path.len() + 1..path.len()].clone(), .None => path.clone() }
+}
+
+/// Opens a file from outside the explorer: its folder unfolds and its row is selected there.
+pub fn App.open_in_files(mut a: App, at: Loc, preview: bool) {
+    if a.panel != .Search { a.panel = .Files }
+    a.open_at(at, preview)
+    if a.panel == .Files { a.load_tree() }
+}

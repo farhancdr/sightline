@@ -1,0 +1,63 @@
+/// Colors (GitHub Dark and Light), fixed sizes and text styles.
+namespace sightline
+
+pub const SIDE_W: f32 = 250.0
+pub const PANEL_W: f32 = 300.0
+pub const TOP_H: f32 = 40.0
+pub const TAB_H: f32 = 32.0
+pub const ERROR_H: f32 = 44.0
+pub const OVERVIEW_W: f32 = 14.0
+
+/// The draggable edge right of the repo list and of the panel.
+pub const GRIP: f32 = 8.0
+
+pub const REPO_TOP: f32 = 48.0
+pub const PANEL_TOP: f32 = 80.0
+pub const CANVAS: u32 = 0x0D1117
+pub const SIDEBAR: u32 = 0x010409
+pub const BORDER: u32 = 0x3D444D
+pub const TEXT: u32 = 0xE6EDF3
+pub const MUTED: u32 = 0x9198A1
+pub const ACCENT: u32 = 0x4493F8
+pub const ADDED: u32 = 0x3FB950
+pub const MODIFIED: u32 = 0xD29922
+pub const DELETED: u32 = 0xF85149
+pub const CONFLICT: u32 = 0xDB6D28
+pub const RENAMED: u32 = 0xAB7DF8
+pub fn rgb(l: bool, hex: u32) -> ui.Color { ui.Color.from_rgb(if l { light_of(hex) } else { hex }, 1.0) }
+pub fn rgba(l: bool, hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(if l { light_of(hex) } else { hex }, a) }
+
+/// Colors are written as their dark value; this is the light one (Primer pairs, `Palette.swift`).
+pub fn light_of(hex: u32) -> u32 {
+    match hex {
+        0x0D1117 => 0xFFFFFF, 0x010409 => 0xF6F8FA, 0x3D444D => 0xD1D9E0, 0xE6EDF3 => 0x1F2328, 0x9198A1 => 0x59636E
+        0x4493F8 => 0x0969DA, 0x3FB950 => 0x1A7F37, 0xD29922 => 0x9A6700, 0xF85149 => 0xD1242F, 0xDB6D28 => 0xBC4C00
+        0xAB7DF8 => 0x8250DF, 0x161B22 => 0xFFFFFF, 0x238636 => 0x1F883D, 0x2EA043 => 0x4AC26B, 0x388BFD => 0x54AEFF
+        0xFF7B72 => 0xCF222E, 0xA5D6FF => 0x0A3069, 0x79C0FF => 0x0550AE, 0xFFA657 => 0x953800, 0xD2A8FF => 0x8250DF
+        0xFFFFFE => 0x818B98
+        _ => hex
+    }
+}
+
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+pub fn status_color(code: u8) -> u32 {
+    if code == '?' || code == 'A' { ADDED } else if code == 'D' { DELETED } else if code == 'U' { CONFLICT }
+    else if code == 'R' || code == 'C' { RENAMED } else { MODIFIED }
+}
+
+pub fn text_style(l: bool, mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(l, color)) })
+}
+
+pub fn tone_color(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword => 0xFF7B72
+        .StringLit => 0xA5D6FF
+        .Comment => 0x9198A1
+        .Number | .Constant | .Property => 0x79C0FF
+        .Type | .Variable => 0xFFA657
+        .Function => 0xD2A8FF
+        _ => TEXT
+    }
+}

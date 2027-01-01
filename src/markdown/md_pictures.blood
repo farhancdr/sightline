@@ -1,0 +1,136 @@
+/// Pictures and diagrams of the preview, and looking at one up close. A worker decodes pictures, and a web view that lives
+/// only while it is needed draws Mermaid diagrams (`mac_ui.m`); the page is laid out again when they arrive.
+namespace sightline
+
+/// After a layout: pictures the page no longer shows are let go, new ones are asked for.
+/// The page's tab is closed: its pictures go too, they are by far the largest thing in memory.
+pub fn App.drop_pictures(mut a: App) {
+    if a.pics.is_empty() { return }
+    let path = a.page.path.clone()
+    if a.edits.find_index({ e => e.path == path }) is .Some(_) { return }
+    for p in std.mem.replace(mut a.pics, []) { if !p.id.is_none() { a.unused.push(p.id) } }
+    a.page = MdPage {}
+}
+
+pub fn App.sort_pictures(mut a: App) {
+    let keep: Vec<Pic> = []
+    for p in std.mem.replace(mut a.pics, []) { if a.page.used.contains(p.key) { keep.push(p.clone()) } else if !p.id.is_none() { a.unused.push(p.id) } }
+    a.pics = move keep
+    for key in a.page.used.clone() {
+        if a.pics.find_index({ p => p.key == key }) is .Some(_) { continue }
+        let diagram = key.starts_with("mermaid|")
+        a.pics.push(Pic { key: key.clone(), asked: !diagram })
+        if !diagram { a.send(.Picture { key: key.clone(), from: key.clone() }) }
+    }
+}
+
+/// A picture is on the graphics card, or it could not be read: the page is laid out again.
+pub fn App.picture_done(mut a: App, key: str, id: ui.ImageId, w: f32, h: f32) {
+    let .Some(i) = a.pics.find_index({ p => p.key == key }) else { if !id.is_none() { a.unused.push(id) }; return }
+    a.pics[i].id = id
+    a.pics[i].w = w
+    a.pics[i].h = h
+    a.pics[i].failed = id.is_none()
+    a.page.light = !a.light
+}
+
+/// The size to decode a picture at: sharp on a Retina screen, never larger than the page can use.
+pub fn decode_size(w: u64, h: u64, vector: bool) -> (u64, u64) {
+    if w == 0 || h == 0 { return (0, 0) }
+    let tw = std.num.min(if vector { w * 2 } else { w }, 16000)
+    let th = std.num.max(h * tw / w, 1)
+    if th > 16000 { tw = std.num.max(tw * 16000 / th, 1); th = 16000 }
+    // 12 million pixels are 48 MB: enough for any page.
+    while tw * th > 12_000_000 { tw = std.num.max(tw * 9 / 10, 1); th = std.num.max(th * 9 / 10, 1) }
+    (tw, th)
+}
+
+/// A picture or diagram opened large, over the window.
+pub struct Zoom { pub key: str = "", pub scale: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0, pub press: bool = false, pub moved: bool = false, pub px: f32 = 0.0, pub py: f32 = 0.0 }
+
+pub enum ZoomCmd { By { factor: f32, x: f32, y: f32 }, Pan { dx: f32, dy: f32 }, Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Up }
+
+pub fn App.zoom_open(mut a: App, key: str) {
+    let .Some(i) = ready(a.pics, key) else { return }
+    let (w, h) = (a.pics[i].w, a.pics[i].h)
+    // As large as fits, but not blown up past twice its size.
+    let scale = std.f32.min(std.f32.min((a.win_w - 80.0) / w, (a.win_h - 80.0) / h), 2.0)
+    // A very long one starts readable at its beginning instead of whole and tiny.
+    if scale < 0.4 { scale = 0.7 }
+    a.zoom = Zoom { key: key.clone(), scale, x: std.f32.max((a.win_w - w * scale) / 2.0, 40.0), y: std.f32.max((a.win_h - h * scale) / 2.0, 48.0) }
+    a.overlay = .Picture
+    a.focus = .Zoom
+    a.focused = .None
+}
+
+pub fn App.zoom_cmd(mut a: App, c: ZoomCmd) {
+    let z = a.zoom.clone()
+    match c {
+        // The place under the pointer stays where it is.
+        .By { factor, x, y } => {
+            let to = std.f32.max(std.f32.min(z.scale * factor, 6.0), 0.1)
+            z.x = x - (x - z.x) * to / z.scale
+            z.y = y - (y - z.y) * to / z.scale
+            z.scale = to
+        }
+        .Pan { dx, dy } => { z.x -= dx; z.y -= dy }
+        .Press { x, y } => { z.press = true; z.moved = false; z.px = x; z.py = y }
+        .Drag { x, y } => {
+            if !z.moved && std.f32.abs(x - z.px) + std.f32.abs(y - z.py) < 4.0 { return }
+            z.moved = true
+            z.x += x - z.px
+            z.y += y - z.py
+            z.px = x
+            z.py = y
+        }
+        // A click without dragging closes it.
+        .Up => { z.press = false; if !z.moved { a.zoom = move z; a.update(.Dismiss); return } }
+    }
+    // Some of it always stays in the window.
+    if ready(a.pics, z.key) is .Some(i) {
+        z.x = std.f32.max(std.f32.min(z.x, a.win_w - 80.0), 80.0 - a.pics[i].w * z.scale)
+        z.y = std.f32.max(std.f32.min(z.y, a.win_h - 80.0), 80.0 - a.pics[i].h * z.scale)
+    }
+    a.zoom = move z
+}
+
+pub fn draw_zoom(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let z = a.zoom
+    v.stack("zoom", ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { overlay: true, bg: .Some(rgb(l, CANVAS)), clip_children: true }) }) { mut v =>
+        if ready(a.pics, z.key) is .Some(i) {
+            let p = a.pics[i]
+            hung(mut v, "p", z.x, z.y, p.w * z.scale, p.h * z.scale, p.id, "Picture")
+        }
+        v.row("bar", ui.Box { w: fixed(w), h: fixed(44.0), gap: 4.0, align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            icon_button(a, mut v, "out", "minus.magnifyingglass", "Smaller (⌘ scroll)", TEXT, .Zoom(.By { factor: 0.8, x: w / 2.0, y: h / 2.0 }), 28.0, 14.0)
+            v.row("pct", ui.Box { w: fixed(46.0), h: fixed(20.0) }) { mut v => let _ = v.paint_text("${(z.scale * 100.0 + 0.5).to_u64()}%", ui.PaintText { at: ui.Rect.new(0.0, 2.0, 46.0, 16.0), color: rgb(l, MUTED), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center) }) }
+            icon_button(a, mut v, "in", "plus.magnifyingglass", "Larger (⌘ scroll)", TEXT, .Zoom(.By { factor: 1.25, x: w / 2.0, y: h / 2.0 }), 28.0, 14.0)
+            icon_button(a, mut v, "x", "xmark", "Close (esc)", TEXT, .Dismiss, 28.0, 13.0)
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dx, dy, .. } => if ev.mods.cmd || ev.mods.ctrl { .Send(.Zoom(.By { factor: std.f32.max(std.f32.min(1.0 - dy * 0.01, 1.5), 0.67), x: ev.x, y: ev.y })) } else { .Send(.Zoom(.Pan { dx, dy })) }
+        .Down { button: .Left, .. } => .Send(.Zoom(.Press { x: ev.x, y: ev.y }))
+        .Move => if z.press { .Send(.Zoom(.Drag { x: ev.x, y: ev.y })) } else { .Pass }
+        .Up { .. } | .Cancel => if z.press { .Send(.Zoom(.Up)) } else { .Pass }
+        .Key { key, .. } => match key {
+            .Escape => .Send(.Dismiss)
+            .Left => .Send(.Zoom(.Pan { dx: 0.0 - 80.0, dy: 0.0 }))
+            .Right => .Send(.Zoom(.Pan { dx: 80.0, dy: 0.0 }))
+            .Up => .Send(.Zoom(.Pan { dx: 0.0, dy: 0.0 - 80.0 }))
+            .Down => .Send(.Zoom(.Pan { dx: 0.0, dy: 80.0 }))
+            .Char { ch } => if ch == '+' || ch == '=' { .Send(.Zoom(.By { factor: 1.25, x: w / 2.0, y: h / 2.0 })) } else if ch == '-' { .Send(.Zoom(.By { factor: 0.8, x: w / 2.0, y: h / 2.0 })) } else { .Pass }
+            _ => .Pass
+        }
+        _ => .Pass
+    } }
+}
+
+/// A picture at (x, y) of a stack. It may hang out at the top or left: the box ends where the picture does.
+priv fn hung(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, id: ui.ImageId, alt: str) {
+    if x + w <= 0.0 || y + h <= 0.0 { return }
+    v.col(key, ui.Box { w: fixed(x + w), h: fixed(y + h), justify: .End, align: .End }) { mut v =>
+        v.image("i", ui.Size { w, h }, id)
+        v.describe_image(alt)
+    }
+}

@@ -1,0 +1,33 @@
+/// The folders opened before (⌃R).
+namespace sightline
+
+pub fn folder_picks(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let list = a.folder_rows()
+    if list.is_empty() { note(l, mut v, if a.query.trim().is_empty() { "No other folders yet. ⌘O opens one." } else { "No matching folders" }, 540.0); return }
+    v.text("recent", "RECENTLY OPENED", text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, MUTED))
+    let most = std.num.max(((std.f32.min(h - 220.0, 420.0)) / PICK_ROW).to_u64(), 3)
+    let from = if a.pick >= most { a.pick - most + 1 } else { 0 }
+    v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in from..std.num.min(list.len(), from + most) {
+            let on = i == a.pick
+            pick_row(l, mut v, i, on, .AcceptAt(i)) { mut v =>
+                let white = ui.Color.from_rgb(0xFFFFFF, 1.0)
+                v.system_symbol("type", "folder", 18.0, 12.0, 1, .Color { color: if on { white } else { rgb(l, MUTED) } })
+                let bold = ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                let small = ui.Font.sized(11.0, ui.FACE_REGULAR)
+                let name = cut(mut v, base_name(list[i]), bold, 260.0, true)
+                let at = v.measure_text(name, bold) + 8.0
+                let d = dir_name(a.tilde(list[i]))
+                let inside = if d.len() < 2 { d } else { cut(mut v, d[0..d.len() - 1].clone(), small, 450.0 - at) }
+                v.row("n", ui.Box { w: .Fill, h: fixed(18.0) }) { mut v =>
+                    let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(0.0, 0.0, 2000.0, 18.0), color: if on { white } else { rgb(l, TEXT) }, font: bold })
+                    let _ = v.paint_text(inside, ui.PaintText { at: ui.Rect.new(at, 1.5, 2000.0, 16.0), color: if on { white } else { rgb(l, MUTED) }, font: small })
+                }
+                icon_button(a, mut v, "forget", "xmark", "Remove from this list", if on { 0xFFFFFF } else { MUTED }, .ForgetFolder(i), 22.0, 10.0)
+            }
+            // ⌘-click is ⌘⏎.
+            v.on_input { move ev => if ev.kind is .Down { .. } && ev.mods.cmd { .Send(.Beside(i)) } else { .Pass } }
+        }
+    }
+    v.text("keys", "⏎ open here     ⌘⏎ open in a new window", text_style(l, mut v, 10.5, ui.FACE_REGULAR, MUTED))
+}

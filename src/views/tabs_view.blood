@@ -1,0 +1,93 @@
+/// The tab bar.
+namespace sightline
+
+/// The width of a tab, and the small text after its name: its repo when files of several are open, its
+/// folder when two have the same name.
+priv fn tab_labels(a: App, mut v: ui.View<Msg>) -> Vec<(f32, str)> {
+    let repos: Vec<Option<u64>> = [a.repo_of(p) for p in a.tabs.paths]
+    let several = false
+    for r in repos { if r != repos[0] { several = true } }
+    let out: Vec<(f32, str)> = []
+    for i in 0..a.tabs.paths.len() {
+        let name = base_name(a.tabs.paths[i])
+        let twice = false
+        for k in 0..a.tabs.paths.len() { if k != i && base_name(a.tabs.paths[k]) == name { twice = true } }
+        let more = if several { match repos[i] { .Some(r) => a.repos[r].name(), .None => "" } } else { "" }
+        if twice {
+            let d = dir_name(a.tabs.paths[i])
+            let bare = d[0..std.num.max(d.len(), 1) - 1].clone()
+            let folder = base_name(bare).clone()
+            more = if more.is_empty() { folder } else { "$more · $folder" }
+        }
+        let wide = 10.0 + 16.0 + 5.0 + v.measure_text(name, ui.Font.sized(12.0, ui.FACE_REGULAR)) + 4.0 + 16.0 + 6.0
+        if !more.is_empty() { wide += 5.0 + v.measure_text(more, ui.Font.sized(10.5, ui.FACE_REGULAR)) }
+        out.push((wide + 4.0, more))
+    }
+    out
+}
+
+pub fn tab_bar(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+    let labels = tab_labels(a, mut v)
+    let total: f32 = 0.0
+    let from: f32 = 0.0
+    let to: f32 = 0.0
+    for i in 0..labels.len() { if a.tabs.paths[i] == a.tabs.active { from = total; to = total + labels[i].0 }; total += labels[i].0 }
+    // The active tab stays in view; the wheel moves the others past it.
+    let scroll = clamp_scroll(if to > from { if a.tab_scroll > from { from } else if to > a.tab_scroll + w { to - w } else { a.tab_scroll } } else { a.tab_scroll }, total, w)
+    let bar = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
+    v.stack("tabbar", ui.Box { w: fixed(w), h: fixed(TAB_H), style: bar }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TAB_H - 1.0, w, 1.0), fill: rgb(l, BORDER) })
+        let x = 0.0 - scroll
+        // The first tab that shows is cut at its left edge by what was scrolled away.
+        v.row("strip", ui.Box { w: fixed(w), h: fixed(TAB_H) }) { mut v =>
+            for i in 0..labels.len() {
+                let (wide, more) = labels[i]
+                let left = x
+                x += wide
+                if left + wide <= 0.0 || left >= w { continue }
+                tab(a, l, mut v, i, wide, std.f32.max(0.0 - left, 0.0), more)
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dx, dy, .. } => .Send(.ScrollTabs(if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }))
+        _ => .Pass
+    } }
+}
+
+/// `gone`: points of its left side that are scrolled out of view.
+priv fn tab(a: App, l: bool, mut v: ui.View<Msg>, i: u64, wide: f32, gone: f32, more: str) {
+    let path = a.tabs.paths[i]
+    let on = path == a.tabs.active
+    let here = a.hover == .Tab(i)
+    let dirty = a.is_dirty(path)
+    let quiet = a.tabs.preview == path && !dirty
+    let st = v.style(ui.Style { bg: .Some(if on { rgb(l, CANVAS) } else { rgba(l, MUTED, if here { 0.10 } else { 0.0 }) }), clip_children: true })
+    v.row_ix(i, ui.Box { w: fixed(wide - gone), h: fixed(TAB_H), gap: 5.0, align: .Center, pad: ui.Insets { left: std.f32.max(10.0 - gone, 0.0), top: 0.0, right: 6.0, bottom: 0.0 }, style: st }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(wide - gone - 1.0, 0.0, 1.0, TAB_H), fill: rgb(l, BORDER) })
+        if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, wide - gone, 2.0), fill: rgb(l, ACCENT) }) }
+        else { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TAB_H - 1.0, wide - gone, 1.0), fill: rgb(l, BORDER) }) }
+        if gone < 26.0 { symbol(l, mut v, "type", file_icon(path), 16.0, 11.0, MUTED) }
+        let font = ui.Font.sized(12.0, if quiet { ITALIC } else { ui.FACE_REGULAR })
+        v.row("n", ui.Box { w: .Fill, h: fixed(17.0) }) { mut v =>
+            let shift = std.f32.max(gone - 31.0, 0.0)
+            let name = base_name(path)
+            let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(0.0 - shift, 0.0, 2000.0, 17.0), color: rgb(l, if on { TEXT } else { MUTED }), font })
+            if !more.is_empty() { let _ = v.paint_text(more, ui.PaintText { at: ui.Rect.new(v.measure_text(name, font) + 5.0 - shift, 1.5, 2000.0, 15.0), color: rgb(l, MUTED), font: ui.Font.sized(10.5, ui.FACE_REGULAR) }) }
+        }
+        // Unsaved: a dot that turns into ✕ under the pointer. Else ✕ on the active tab and under the pointer.
+        if dirty && !here {
+            v.row("d", ui.Box { w: fixed(16.0), h: fixed(16.0) }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.5, 4.5, 7.0, 7.0), fill: rgba(l, TEXT, 0.75), radius: 3.5 }) }
+        } else if on || here { icon_button(a, mut v, "x", "xmark", "Close (⌘W)", MUTED, .CloseTab(i), 16.0, 9.0) }
+        v.describe_label(base_name(path))
+    }
+    v.on_click(.SelectTab(i))
+    v.on_right_click(.Menu(.Tab(i)))
+    let help = "${a.root_path(path)}${if quiet { "  (preview: double-click to keep open)" } else { "" }}"
+    v.on_input { move ev => match ev.kind {
+        .Down { button: .Left, clicks } => if clicks >= 2 { .Send(.KeepOpen(path.clone())) } else { .Pass }
+        .Move => if a.hover == .Tab(i) && !a.tip.text.is_empty() { .Pass } else { .Send(.Hover { spot: .Tab(i), text: help.clone(), x: ev.rect.x + 8.0, y: ev.rect.y + ev.rect.h + 3.0 }) }
+        .Leave => if a.hover == .Tab(i) { .Send(.Hover { spot: .None, text: "", x: 0.0, y: 0.0 }) } else { .Pass }
+        _ => .Pass
+    } }
+}

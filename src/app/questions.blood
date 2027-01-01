@@ -1,0 +1,92 @@
+/// Questions before something is lost, and the one-line prompts.
+namespace sightline
+
+@derive(Eq)
+pub enum Asking { None, Discard(u64), DiscardAll, StageAndCommit(bool), Trash(Vec<str>), Close(str), CloseMany(Vec<str>), Quit, CloseWindow, Root }
+
+@derive(Copy, Eq)
+pub enum Prompt { NewFile, NewFolder, Rename, GoLine }
+
+pub fn App.ask(mut a: App, move what: Asking) { a.asking = move what; a.overlay = .Ask }
+
+pub fn App.ask_text(mut a: App, p: Prompt) {
+    if p == .GoLine && a.active_ix() is .None { return }
+    if a.repo is .None { return }
+    a.prompt = p
+    a.query = match p {
+        .Rename => base_name(a.tree.focus)
+        .NewFile | .NewFolder => {
+            let dir = a.target_dir()
+            if dir == a.repo_path() { "" } else { "${dir[a.repo_path().len() + 1..dir.len()]}/" }
+        }
+        .GoLine => ""
+    }
+    a.overlay = .Prompt
+    a.focus = .Prompt
+}
+
+/// Folder new items go to: the selected folder, or the selected file's.
+priv fn App.target_dir(a: App) -> str {
+    let f = if a.panel == .Files && !a.tree.focus.is_empty() { a.tree.focus.clone() } else { a.tabs.active.clone() }
+    if f.is_empty() || !f.starts_with("${a.repo_path()}/") { return a.repo_path() }
+    if a.tree_at(f) is .Some(i) { if a.tree.is_dir(a.tree.rows()[i]) { return f } }
+    let d = dir_name(f)
+    d[0..d.len() - 1].clone()
+}
+
+pub fn App.answer_prompt(mut a: App) {
+    let text = a.query.trim()
+    a.overlay = .None
+    if text.is_empty() { if a.prompt != .GoLine { a.error = "Enter a name." }; return }
+    match a.prompt {
+        .GoLine => {
+            let parts = text.split(":")
+            let .Some(i) = a.active_ix() else { return }
+            a.remember()
+            a.edits[i].go_to(number(parts[0]), if parts.len() > 1 { number(parts[1]) } else { 1 }, 0)
+            a.center(i)
+            a.focus = .Editor
+        }
+        .Rename => {
+            if text.contains("/") { a.error = "A name can't contain “/”."; return }
+            let from = a.tree.focus.clone()
+            if text != base_name(from) { a.move_files([(from.clone(), "${dir_name(from)}$text")]) }
+        }
+        .NewFile | .NewFolder => {
+            if text.starts_with("/") { a.error = "Enter a path inside the repository, without a leading “/”."; return }
+            for part in text.split("/") {
+                if part == ".." { a.error = "The path must stay inside the repository."; return }
+                if part.trim().is_empty() || part == "." { a.error = "“$text” is not a valid name."; return }
+            }
+            a.send(.Create { path: "${a.repo_path()}/$text", folder: a.prompt == .NewFolder })
+        }
+    }
+}
+
+/// Answers the open question. `yes` false is "Don't save".
+pub fn App.confirm(mut a: App, yes: bool) {
+    a.overlay = .None
+    match std.mem.replace(mut a.asking, .None) {
+        .None => {}
+        .Discard(i) => if a.file_at(i) is .Some(f) {
+            if !yes { return }
+            let one: Vec<str> = [f.path.clone()]
+            a.act(if f.area == .Untracked { .Discard { tracked: [], untracked: one } } else { .Discard { tracked: one, untracked: [] } })
+        }
+        .StageAndCommit(hooks) => if yes {
+            let stage: Vec<str> = match a.status() { .Some(s) => [f.path.clone() for f in s.files], .None => [] }
+            a.act(.Commit { message: a.message.clone(), hooks, stage })
+        }
+        .DiscardAll => if yes {
+            let tracked: Vec<str> = []
+            let untracked: Vec<str> = []
+            if a.status() is .Some(s) { for i in s.section(.Unstaged) { if s.files[i].area == .Untracked { untracked.push(s.files[i].path.clone()) } else { tracked.push(s.files[i].path.clone()) } } }
+            if !tracked.is_empty() || !untracked.is_empty() { a.act(.Discard { tracked, untracked }) }
+        }
+        .CloseMany(paths) => for p in paths { if yes && a.is_dirty(p) { if a.edit_ix(p) is .Some(i) { a.save_ix(i, true) } } else { a.close_tab(p, true) } }
+        .Trash(paths) => if yes { a.acting = true; a.send(.TrashFiles { paths }) }
+        .Close(path) => if yes { if a.edit_ix(path) is .Some(i) { a.save_ix(i, true) } } else { a.close_tab(path, true) }
+        .Quit | .CloseWindow => { a.quitting = !yes }
+        .Root => {}
+    }
+}

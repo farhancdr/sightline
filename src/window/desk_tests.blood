@@ -1,0 +1,130 @@
+/// Several windows: who gets which message, closing and quitting, and what they share.
+namespace sightline
+
+priv fn one_window() -> Desk {
+    let a = App { scratch: "/s/blame.tmp", login_path: "/bin" }
+    a.start("/w")
+    Desk { wins: [Win { app: move a }] }
+}
+
+priv fn make_dirty(mut d: Desk, i: u64) {
+    let path = "${d.wins[i].app.root}/a.ts"
+    d.wins[i].app.repos = [Repo { path: d.wins[i].app.root.clone(), rel: "" }]
+    d.wins[i].app.open_at(Loc { path: path.clone() }, false)
+    d.wins[i].app.receive(.Raw { path, raw: std.bytes.of_str("one\n"), ok: true })
+    d.wins[i].app.update(.InEditor(.DeleteLines))
+    d.wins[i].app.focus = .Editor
+    d.wins[i].app.edits[0].dirty = true
+    assert d.wins[i].app.unsaved() == 1
+}
+
+test "windows: a new one opens the same folder and keeps its own state" {
+    let d = one_window()
+    d.wins[0].app.set.vim = true
+    d.update(1, .NewWindow)
+    assert d.wins.len() == 2 && d.wins[1].app.win == 2 && d.front == 2
+    assert d.wins[1].app.root == "/w" && d.wins[1].app.scanning && d.wins[1].app.set.vim
+    assert d.wins[1].app.login_path == "/bin" && d.wins[1].app.scratch != d.wins[0].app.scratch
+    d.update(2, .ToggleSide)
+    assert d.wins[0].app.set.sidebar && !d.wins[1].app.set.sidebar
+    // Opening another folder keeps the window's number, so later answers still find it.
+    d.receive(Reply { win: 2, done: .Root("/x") })
+    assert d.wins[1].app.win == 2 && d.wins[1].app.root == "/x" && d.wins[0].app.root == "/w"
+    assert d.folders() == ["/w", "/x"]
+}
+
+test "windows: changes on disk reach the windows that show the folder" {
+    let d = one_window()
+    d.open()
+    d.wins[1].app.start("/x")
+    for i in 0..2u64 { d.wins[i].app.repos = [Repo { path: d.wins[i].app.root.clone(), rel: "" }]; d.wins[i].app.outbox.clear() }
+    d.receive(Reply { win: 0, done: .Changed(["/x/a.ts"]) })
+    assert d.wins[0].app.outbox.is_empty() && d.wins[1].app.outbox.len() == 1
+    d.wins[1].app.root = "/w/inner"
+    assert d.folders() == ["/w"]
+    // An answer for a window that was closed meanwhile goes nowhere.
+    d.receive(Reply { win: 9, done: .Root("/y") })
+}
+
+test "windows: settings that are the same everywhere are passed on" {
+    let d = one_window()
+    d.open()
+    assert d.share_settings() is .None
+    d.update(2, .SetTheme("light"))
+    d.update(2, .TogglePanel)
+    let .Some(saved) = d.share_settings() else { assert false; return }
+    assert saved.theme == "light" && d.wins[0].app.set.theme == "light"
+    assert !saved.panel && d.wins[0].app.set.panel
+    assert d.share_settings() is .None
+}
+
+test "windows: closing one leaves the other, quitting asks for unsaved files" {
+    let d = one_window()
+    d.open()
+    d.update(2, .CloseWindow)
+    assert d.sweep() == [2] && d.wins.len() == 1 && d.front == 1
+    d.open()
+    make_dirty(mut d, 0)
+    // Go back: nothing closes.
+    d.update(3, .Quit)
+    assert d.sweep().is_empty() && d.wins[0].app.asking is .Quit && d.raise == 1
+    d.update(1, .Confirm)
+    assert d.sweep().is_empty() && d.wins.len() == 2 && !d.leaving
+    // Closing just that window does not take the other one along.
+    d.update(1, .CloseWindow)
+    assert d.wins[0].app.asking is .CloseWindow
+    d.update(1, .Refuse)
+    assert d.sweep() == [1] && d.wins.len() == 1
+    // Quit anyway: all go.
+    d.open()
+    make_dirty(mut d, 0)
+    d.update(4, .Quit)
+    d.update(3, .Refuse)
+    assert d.sweep().len() == 2 && d.wins.is_empty()
+}
+
+test "windows: a recent folder opens here or beside, or its window comes to the front" {
+    let d = one_window()
+    d.wins[0].app.set.folders = ["/w", "/x", "/y", "/old/app"]
+    d.update(1, .Open(.Folders))
+    d.receive(Reply { win: 1, done: .Gone(["/y"]) })
+    assert d.wins[0].app.folder_rows() == ["/x", "/old/app"] && d.wins[0].app.focus == .Query
+    // ⌘⏎ comes as the menu's Commit.
+    d.update(1, .Commit)
+    assert d.wins.len() == 2 && d.wins[1].app.root == "/x" && d.wins[1].app.scanning && d.front == 2
+    assert d.wins[0].app.overlay == .None && d.wins[0].app.root == "/w"
+    let .Some(saved) = d.share_settings() else { assert false; return }
+    assert saved.folders == ["/x", "/w", "/y", "/old/app"] && saved.root == "/x" && d.wins[0].app.set.folders == saved.folders
+    // It is open already: no third window.
+    d.update(1, .Open(.Folders))
+    d.update(1, .Accept)
+    assert d.wins.len() == 2 && d.raise == 2 && d.wins[0].app.root == "/w"
+    // ⏎ replaces the folder, unless that would lose edits.
+    make_dirty(mut d, 0)
+    d.update(1, .Open(.Folders))
+    d.update(1, .Query("OLD"))
+    d.update(1, .Accept)
+    assert d.wins[0].app.root == "/w" && !d.wins[0].app.error.is_empty()
+    d.wins[0].app.edits[0].dirty = false
+    d.update(1, .Open(.Folders))
+    d.update(1, .Query("app"))
+    d.update(1, .Accept)
+    assert d.wins.len() == 2 && d.wins[0].app.root == "/old/app" && d.wins[0].app.set.folders[0] == "/old/app"
+}
+
+test "recent folders: words match name or path, and one can be taken off the list" {
+    let a = App { root: "/Users/me/work", home: "/Users/me" }
+    a.set.folders = ["/Users/me/work", "/Users/me/api/docs", "/Users/me/old/api", "/srv/web"]
+    a.update(.Open(.Folders))
+    a.update(.Query("api"))
+    assert a.folder_rows() == ["/Users/me/old/api", "/Users/me/api/docs"] && a.tilde("/Users/me/old/api") == "~/old/api"
+    a.update(.Query("docs api"))
+    assert a.folder_rows() == ["/Users/me/api/docs"]
+    a.update(.Query(""))
+    a.update(.MovePick(true))
+    a.update(.MovePick(true))
+    a.update(.ForgetFolder(2))
+    assert a.folder_rows().len() == 2 && a.pick == 1 && a.overlay == .Folders && a.set_dirty
+    // Settings written before there was a list still load.
+    assert (std.json.decode<Settings>("{\"root\":\"/w\"}") ?? Settings {}).root == "/w"
+}

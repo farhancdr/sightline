@@ -1,0 +1,174 @@
+/// The git layer: parsers, and commands on real temporary repositories.
+namespace sightline
+
+priv fn paths(st: Status, area: Area) -> str {
+    let out: Vec<str> = []
+    for f in st.files { if f.area == area { out.push(f.path.clone()) } }
+    std.text.join(out, ",")
+}
+
+priv fn section_paths(st: Status, area: Area) -> str {
+    let out: Vec<str> = []
+    for i in st.section(area) { out.push(st.files[i].path.clone()) }
+    std.text.join(out, ",")
+}
+
+test "status: branch headers and entries" {
+    let lines: Vec<str> = [
+        "# branch.oid 1234567890abcdef",
+        "# branch.head feature/checkout-redesign",
+        "# branch.upstream origin/feature/checkout-redesign",
+        "# branch.ab +2 -3",
+        "1 M. N... 100644 100644 100644 aaa bbb src/staged file.ts",
+        "1 .M N... 100644 100644 100644 aaa bbb src/unstaged.ts",
+        "1 MM N... 100644 100644 100644 aaa bbb both.ts",
+        "2 R. N... 100644 100644 100644 aaa bbb R100 new name.ts",
+        "old name.ts",
+        "u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.ts",
+        "? new dir/untracked.txt",
+        "",
+    ]
+    let raw = std.text.join(lines, "\0")
+    let st = parse_status(raw)
+    assert st.branch == "feature/checkout-redesign"
+    assert st.upstream == "origin/feature/checkout-redesign"
+    assert st.ahead == 2 && st.behind == 3
+    assert paths(st, .Staged) == "src/staged file.ts,both.ts,new name.ts"
+    assert paths(st, .Unstaged) == "src/unstaged.ts,both.ts"
+    assert paths(st, .Conflicted) == "conflict.ts"
+    assert paths(st, .Untracked) == "new dir/untracked.txt"
+    assert st.changed_count() == 6
+    for f in st.files { if f.path == "new name.ts" { assert f.original == "old name.ts" } }
+    assert st.files[0].index_hash == "bbb"
+}
+
+test "status: untracked files sort into Changes" {
+    let lines: Vec<str> = [
+        "1 .M N... 100644 100644 100644 a b src/services/OrderService.ts",
+        "1 .M N... 100644 100644 100644 a b src/services/PaymentService.ts",
+        "1 .M N... 100644 100644 100644 a b test/e2e/refund-order.ts",
+        "? src/utils/coupon-utils.ts",
+        "",
+    ]
+    let st = parse_status(std.text.join(lines, "\0"))
+    assert section_paths(st, .Unstaged) == "src/services/OrderService.ts,src/services/PaymentService.ts,src/utils/coupon-utils.ts,test/e2e/refund-order.ts"
+}
+
+test "status: detached head" {
+    let st = parse_status("# branch.oid abcdef1234\0# branch.head (detached)\0")
+    assert st.branch == ""
+    assert st.head_label() == "detached @ abcdef1"
+}
+
+test "natural order: case-insensitive, numbers by value" {
+    assert natural_cmp("file2.ts", "file10.ts") is .Less
+    assert natural_cmp("Zeta", "alpha") is .Greater
+    assert natural_cmp("a", "A") is .Equal
+}
+
+test "history: parsers" {
+    let record = "abc123\u{1f}abc\u{1f}Jane Doe\u{1f}j@x.io\u{1f}1700000000\u{1f}p1 p2\u{1f}HEAD -> main, tag: v1\u{1f}feat: weird | subject\twith tab\u{1e}\n"
+    let log = parse_log("${record}${record.replace("abc123", "def456")}")
+    assert log.len() == 2
+    assert log[0].sha == "abc123" && log[1].sha == "def456"
+    assert log[0].subject == "feat: weird | subject\twith tab"
+    assert log[0].parents.len() == 2 && log[0].time == 1700000000
+    let files = parse_name_status("M\0src/a.ts\0R087\0old/b.ts\0new/b.ts\0D\0gone.txt\0")
+    assert files.len() == 3
+    assert files[1].path == "new/b.ts" && files[1].original == "old/b.ts" && files[1].code == 'R'
+    assert files[2].path == "gone.txt" && files[2].code == 'D'
+}
+
+test "repo: group and name" {
+    let r = Repo { path: "/w/apps/ws/@studio/b", rel: "apps/ws/@studio/b" }
+    assert r.group() == "apps" && r.name() == "ws/@studio/b"
+    let root = Repo { path: "/w", rel: "" }
+    assert root.group() == "" && root.name() == "w"
+}
+
+test "git: names like [id].tsx are literal for stage, discard and diff" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        let _ = git(dir, ["init", "-q", "-b", "main"])?
+        let _ = git(dir, ["config", "user.email", "t@example.com"])?
+        let _ = git(dir, ["config", "user.name", "T"])?
+        std.sys.Fs.write_atomic("${dir}/[id].tsx", "one\n")?
+        std.sys.Fs.write_atomic("${dir}/i.tsx", "one\n")?
+        stage(dir, ["[id].tsx", "i.tsx"])?
+        commit(dir, "first")?
+        std.sys.Fs.write_atomic("${dir}/[id].tsx", "two\n")?
+        std.sys.Fs.write_atomic("${dir}/i.tsx", "two\n")?
+
+        stage(dir, ["[id].tsx"])?
+        let s = status_of(dir)?
+        assert s.section(.Staged).len() == 1 && s.section(.Unstaged).len() == 1
+        assert s.files[s.section(.Staged)[0]].path == "[id].tsx"
+        let d = build_diff(diff_of(dir, s.files[s.section(.Staged)[0]])?, 100)
+        assert d.additions == 1 && d.deletions == 1
+
+        unstage(dir, ["[id].tsx"])?
+        discard(dir, ["[id].tsx"])?
+        assert std.sys.Fs.read_text("${dir}/i.tsx")? == "two\n"
+        assert std.sys.Fs.read_text("${dir}/[id].tsx")? == "one\n"
+
+        std.sys.Fs.write_atomic("${dir}/new.ts", "x\n")?
+        let n = status_of(dir)?
+        for f in n.files { if f.area == .Untracked { assert build_diff(diff_of(dir, f)?, 100).additions == 1 } }
+        assert log_of(dir, 0, 10)?.len() == 1
+        assert branches_of(dir)?[0].current
+        assert scan_repos(dir).len() == 1
+    }
+}
+
+test "hooks get the login shell's PATH" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        let _ = git(dir, ["init", "-q", "-b", "main"])?
+        let _ = git(dir, ["config", "user.email", "t@example.com"])?
+        let _ = git(dir, ["config", "user.name", "T"])?
+        std.sys.Fs.make_dir_all("$dir/.git/hooks")?
+        std.sys.Fs.write_atomic("$dir/.git/hooks/pre-commit", "#!/bin/sh\necho \"$$PATH\" > \"$dir/seen\"\n")?
+        let mode = std.sys.command("/bin/chmod")
+        mode.args = ["+x", "$dir/.git/hooks/pre-commit"]
+        let _ = std.sys.run_bytes(mode, 1024)?
+        std.sys.Fs.write_atomic("$dir/a", "1")?
+        stage(dir, ["a"])?
+        commit(dir, "one", "/usr/bin:/bin:/from/the/shell")?
+        assert std.sys.Fs.read_text("$dir/seen")?.contains("/from/the/shell")
+        assert login_path("/bin/sh").contains("/bin")
+    }
+}
+
+test "history of one file, unpushed commits, and commits without hooks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        let _ = git(dir, ["init", "-q", "-b", "main"])?
+        let _ = git(dir, ["config", "user.email", "t@example.com"])?
+        let _ = git(dir, ["config", "user.name", "T"])?
+        std.sys.Fs.write_atomic("$dir/[id].ts", "1")?
+        stage(dir, ["[id].ts"])?
+        commit(dir, "one")?
+        let _ = git(dir, ["branch", "base"])?
+        let _ = git(dir, ["branch", "--set-upstream-to=base"])?
+        std.sys.Fs.write_atomic("$dir/i.ts", "2")?
+        stage(dir, ["i.ts"])?
+        std.sys.Fs.make_dir_all("$dir/.git/hooks")?
+        std.sys.Fs.write_atomic("$dir/.git/hooks/pre-commit", "#!/bin/sh\nexit 1\n")?
+        let mode = std.sys.command("/bin/chmod")
+        mode.args = ["+x", "$dir/.git/hooks/pre-commit"]
+        let _ = std.sys.run_bytes(mode, 1024)?
+        assert (try commit(dir, "two")) is .Err(_)
+        commit(dir, "two", "", false)?
+        let one = log_of(dir, 0, 50, "[id].ts")?
+        assert one.len() == 1 && one[0].subject == "one"
+        let all = log_of(dir, 0, 50)?
+        assert all.len() == 2
+        assert unpushed_of(dir) == [all[0].sha.clone()]
+    }
+}

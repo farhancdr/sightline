@@ -1,0 +1,211 @@
+/// The editor in the window: keys and clicks become edits, and the caret stays in view.
+namespace sightline
+
+pub enum EditCmd {
+    Go { m: Move, extend: bool }
+    Type(str)
+    Newline
+    Tab
+    Untab
+    Erase { what: Erase, forward: bool }
+    Undo
+    Redo
+    Cut
+    Copy
+    Paste
+    SelectAll
+    Escape
+    MoveLines(bool)
+    CopyLines(bool)
+    DeleteLines
+    Comment
+    Indent(bool)
+    SelectLine
+    AddNext
+    AllOccurrences
+    AddVertical(bool)
+    Click { line: u64, col: u64, clicks: u64, extend: bool, add: bool }
+    Drag { line: u64, col: u64, box: bool }
+    /// ⌘-click: search for the name under the pointer.
+    Lookup { line: u64, col: u64 }
+    Key(VimKey)
+    Scroll { dx: f32, dy: f32 }
+    Jump(f32)
+}
+
+/// A line and a display column.
+@derive(Copy, Eq)
+pub struct Loc2 { pub line: u64 = 0, pub col: u64 = 0 }
+
+/// Width of one character of the 12 pt code font.
+pub const CODE_W: f32 = 7.224
+
+pub fn App.editor_h(a: App) -> f32 {
+    std.f32.max(a.win_h - TOP_H - TAB_H - (if a.error.is_empty() { 0.0 } else { ERROR_H }) - (if a.finder.open { a.find_h() } else { 0.0 }) - a.term_h(), 40.0)
+}
+
+pub fn edit_height(e: Edit) -> f32 { e.lines.len().to_f32() * ROW + DIFF_INSET * 2.0 }
+
+pub fn gutter_width(lines: u64) -> f32 {
+    let digits: u64 = 3
+    let n = lines
+    while n >= 1000 { digits += 1; n = n / 10 }
+    // The copy button on the left, the numbers, and the gap before the text.
+    digits.to_f32() * 7.2 + 14.0 + 16.0
+}
+
+/// The gutter's copy button: the line, or the selected lines when it is one of them.
+pub fn App.copy_edit_line(mut a: App, row: u64) {
+    let .Some(i) = a.active_ix() else { return }
+    if row >= a.edits[i].lines.len() { return }
+    let (first, last) = a.edits[i].line_block(a.edits[i].main())
+    let (from, to) = if last > first && row >= first && row <= last { (first, last) } else { (row, row) }
+    a.clip = .Some(reference(a.root_path(a.edits[i].path), from + 1, to + 1))
+    a.say("Copied ${a.clip ?? ""}")
+    a.copied = .Line { side: 0, row }
+}
+
+pub fn App.center(mut a: App, i: u64) {
+    let y = DIFF_INSET + a.edits[i].line_of(a.edits[i].main().caret).to_f32() * ROW
+    let view = a.editor_h()
+    a.edits[i].scroll_y = clamp_scroll(y - view / 2.0, edit_height(a.edits[i]), view)
+    a.edits[i].scroll_x = 0.0
+    a.reveal_caret(i)
+}
+
+/// Scrolls just enough to show the caret.
+pub fn App.reveal_caret(mut a: App, i: u64) {
+    let caret = if a.set.vim && a.vim.is_visual() { a.vim.cursor } else { a.edits[i].main().caret }
+    let view = a.editor_h()
+    let y = DIFF_INSET + a.edits[i].line_of(caret).to_f32() * ROW
+    let top = a.edits[i].scroll_y
+    let to = if y < top { y - DIFF_INSET } else if y + ROW > top + view { y + ROW + DIFF_INSET - view } else { top }
+    a.edits[i].scroll_y = clamp_scroll(to, edit_height(a.edits[i]), view)
+    let room = a.detail_w() - gutter_width(a.edits[i].lines.len()) - OVERVIEW_W - 24.0
+    let x = a.edits[i].column(caret).to_f32() * CODE_W
+    if x < a.edits[i].scroll_x { a.edits[i].scroll_x = std.f32.max(x - 40.0, 0.0) }
+    else if x > a.edits[i].scroll_x + room { a.edits[i].scroll_x = x - room + 40.0 }
+}
+
+priv fn point(e: Edit, line: u64, col: u64) -> u64 { e.at_column(std.num.min(line, e.lines.len() - 1), col) }
+
+pub fn App.edit_cmd(mut a: App, move c: EditCmd) {
+    let .Some(i) = a.active_ix() else { return }
+    let rev = a.edits[i].rev
+    let follow = true
+    let modal = a.set.vim && a.vim.mode != .Insert
+    match move c {
+        .Go { m, extend } => a.edits[i].move_by(m, extend)
+        .Type(t) => if modal { a.vim_text(i, t) } else { a.edits[i].insert(t, true) }
+        .Newline => if modal { a.vim_key(i, .Enter) } else { a.edits[i].newline() }
+        .Tab => if modal { a.vim_key(i, .Tab) } else { a.edits[i].tab() }
+        .Untab => a.edits[i].indent(true)
+        .Erase { what, forward } => if modal { a.vim_key(i, .Back) } else { a.edits[i].erase(what, forward) }
+        .Undo => { let _ = a.edits[i].undo_step() }
+        .Redo => { let _ = a.edits[i].redo_step() }
+        .Cut => a.clip = .Some(a.edits[i].cut())
+        .Copy => { a.clip = .Some(a.edits[i].copied()); follow = false }
+        .Paste => a.want_paste = true
+        .SelectAll => { let n = a.edits[i].len(); a.edits[i].select(Sel { anchor: 0, caret: n }); follow = false }
+        .Escape => {
+            if a.set.vim { a.vim_key(i, .Esc) } else if a.edits[i].sels.len() > 1 { a.edits[i].collapse() }
+            else if a.finder.open { a.finder.open = false } else { a.edits[i].collapse() }
+        }
+        .MoveLines(d) => a.edits[i].move_lines(d)
+        .CopyLines(d) => a.edits[i].copy_lines(d)
+        .DeleteLines => a.edits[i].delete_lines()
+        .Comment => a.edits[i].toggle_comment()
+        .Indent(out) => a.edits[i].indent(out)
+        .SelectLine => a.edits[i].select_line()
+        .AddNext => a.edits[i].add_next()
+        .AllOccurrences => a.edits[i].select_all_occurrences()
+        .AddVertical(d) => a.edits[i].add_vertical(d)
+        .Click { line, col, clicks, extend, add } => {
+            follow = false
+            let p = point(a.edits[i], line, col)
+            a.pressing = true
+            a.drag_from = Loc2 { line, col }
+            if add { a.edits[i].toggle_caret(p) }
+            else if extend { let s = a.edits[i].main(); a.edits[i].select(Sel { anchor: s.anchor, caret: p }) }
+            else if clicks == 2 { if a.edits[i].word_at(p) is .Some(w) { a.edits[i].select(w) } else { a.edits[i].select(Sel.at(p)) } }
+            else if clicks >= 3 { a.edits[i].select(Sel.at(p)); a.edits[i].select_line() }
+            else { a.edits[i].select(Sel.at(p)) }
+            a.vim_clicked(i)
+        }
+        .Drag { line, col, box } => {
+            let l = std.num.min(line, a.edits[i].lines.len() - 1)
+            let from = a.drag_from
+            if box { a.edits[i].select_box(std.num.min(from.line, a.edits[i].lines.len() - 1), from.col, l, col) }
+            else { let s = Sel { anchor: point(a.edits[i], from.line, from.col), caret: point(a.edits[i], l, col) }; a.edits[i].select(s) }
+            a.vim_clicked(i)
+        }
+        .Lookup { line, col } => {
+            let p = point(a.edits[i], line, col)
+            if a.edits[i].word_at(p) is .Some(w) { let word = text_of(a.edits[i].slice(w.lo(), w.hi())); a.lookup(word, a.tabs.active.clone()) }
+            return
+        }
+        .Key(k) => a.vim_key(i, k)
+        .Scroll { dx, dy } => {
+            follow = false
+            a.edits[i].scroll_y = clamp_scroll(a.edits[i].scroll_y + dy, edit_height(a.edits[i]), a.editor_h())
+            a.edits[i].scroll_x = clamp_scroll(a.edits[i].scroll_x + dx, 6000.0, 0.0)
+        }
+        .Jump(ratio) => {
+            follow = false
+            let h = edit_height(a.edits[i])
+            let view = a.editor_h()
+            a.edits[i].scroll_y = clamp_scroll(ratio * std.f32.max(h, view) - view / 2.0, h, view)
+        }
+    }
+    let .Some(k) = a.active_ix() else { return }
+    if k != i { return }
+    if a.edits[i].rev != rev { a.edited(i) }
+    if follow { a.reveal_caret(i) }
+}
+
+pub fn App.edited(mut a: App, i: u64) {
+    // An edited tab is no longer a preview.
+    if a.edits[i].dirty { a.tabs.pin(a.edits[i].path) }
+    a.blame_due = true
+    a.settle = 0
+}
+
+pub fn App.pasted(mut a: App, text: str) {
+    if a.active_ix() is .Some(i) { a.edits[i].paste(text); a.edited(i); a.reveal_caret(i) }
+}
+
+priv fn App.vim_text(mut a: App, i: u64, t: str) {
+    let k: u64 = 0
+    while k < t.len() {
+        let n = k + 1
+        while n < t.len() && t.byte(n) & 0xC0 == 0x80 { n += 1 }
+        a.vim_key(i, .Char(t[k..n].clone()))
+        k = n
+    }
+}
+
+priv fn App.vim_clicked(mut a: App, i: u64) { if a.set.vim { a.vim.clicked(mut a.edits[i]) } }
+
+priv fn App.vim_key(mut a: App, i: u64, k: VimKey) {
+    a.vim.page = (a.editor_h() / ROW).to_u64()
+    if !a.vim.key(mut a.edits[i], k) {
+        match k { .Char(c) => a.edits[i].insert(c, true), .Enter => a.edits[i].newline(), .Back => a.edits[i].erase(.Char, false), .Tab => a.edits[i].tab(), _ => () }
+    }
+    let acts = std.mem.replace(mut a.vim.acts, [])
+    for x in acts {
+        let view = a.editor_h()
+        let y = DIFF_INSET + a.edits[i].line_of(a.edits[i].main().caret).to_f32() * ROW
+        let h = edit_height(a.edits[i])
+        match x {
+            .Save => a.save_ix(i, false)
+            .Close => { a.update(.CloseActive); return }
+            .SaveClose => { a.save_ix(i, true); return }
+            .Back => { a.travel(false); return }
+            .Forward => { a.travel(true); return }
+            .Word(w) => { a.lookup(w, a.tabs.active.clone()); return }
+            .Top => a.edits[i].scroll_y = clamp_scroll(y - DIFF_INSET, h, view)
+            .Center => a.edits[i].scroll_y = clamp_scroll(y - view / 2.0, h, view)
+            .Bottom => a.edits[i].scroll_y = clamp_scroll(y + ROW - view, h, view)
+        }
+    }
+}

@@ -1,0 +1,51 @@
+/// Review marks: a mark holds only while the file is unchanged.
+namespace sightline
+
+pub fn App.is_reviewed(a: App, f: FileChange) -> bool {
+    let k = review_key(a.repo_path(), f)
+    match a.set.reviewed.get_view(k) { .Some(m) => match a.prints.get_view(k) { .Some(p) => m == p, .None => false }, .None => false }
+}
+
+pub fn App.toggle_reviewed(mut a: App) { if a.selected_file() is .Some(i) { a.review(i) } }
+
+/// Marks or unmarks a change. Marking the selected one moves on to the next that isn't reviewed.
+pub fn App.review(mut a: App, i: u64) {
+    let .Some(f) = a.file_at(i) else { return }
+    let k = review_key(a.repo_path(), f)
+    a.set_dirty = true
+    if a.is_reviewed(f) { let _ = a.set.reviewed.remove(k); return }
+    let _ = a.set.reviewed.insert(k.clone(), a.prints.lookup(k) ?? "")
+    if a.selected_file() != .Some(i) || a.panel != .Changes { return }
+    let order: Vec<u64> = []
+    if a.status() is .Some(s) { for r in change_rows(s) { if r is .Item(x) { order.push(x) } } }
+    let at = order.find_index({ x => x == i }) ?? 0
+    for step in 1..order.len() {
+        let next = order[(at + step) % order.len()]
+        if a.file_at(next) is .Some(g) { if !a.is_reviewed(g) { a.update(.SelectFile(next)); return } }
+    }
+}
+
+pub fn App.selected_reviewed(a: App) -> bool {
+    match a.selected_file() { .Some(i) => match a.file_at(i) { .Some(f) => a.is_reviewed(f), .None => false }, .None => false }
+}
+
+/// New fingerprints for a repo; marks for files that changed since or are gone fall away.
+pub fn App.got_prints(mut a: App, repo: u64, files: Vec<FileChange>, prints: Vec<str>) {
+    let root = a.repos[repo].path.clone()
+    let old: Vec<str> = []
+    for k in a.prints.keys_view() { if k.starts_with("$root|") { old.push(k.clone()) } }
+    for k in old { let _ = a.prints.remove(k) }
+    for i in 0..std.num.min(files.len(), prints.len()) { let _ = a.prints.insert(review_key(root, files[i]), prints[i].clone()) }
+    let gone: Vec<str> = []
+    for k in a.set.reviewed.keys_view() {
+        if !k.starts_with("$root|") { continue }
+        if a.prints.lookup(k) != a.set.reviewed.lookup(k) { gone.push(k.clone()) }
+    }
+    for k in gone { let _ = a.set.reviewed.remove(k); a.set_dirty = true }
+}
+
+pub fn App.reviewed_count(a: App) -> u64 {
+    let n: u64 = 0
+    if a.status() is .Some(s) { for f in s.files { if a.is_reviewed(f) { n += 1 } } }
+    n
+}

@@ -1,0 +1,199 @@
+/// The Markdown preview in the window: scrolling, links, checkboxes and picking text.
+namespace sightline
+
+pub enum MdCmd { Scroll(f32), Task(u64), Link(str), To(bool), Press { x: f32, y: f32, extend: bool }, Drag { x: f32, y: f32 }, Release(str), All }
+
+pub fn App.previewing(a: App) -> bool {
+    match a.active_ix() { .Some(i) => a.set.preview && is_markdown(a.edits[i].path) && a.edits[i].message.is_empty(), .None => false }
+}
+
+pub fn App.md_stale(a: App) -> bool {
+    let .Some(i) = a.active_ix() else { return false }
+    a.previewing() && (a.page.path != a.edits[i].path || a.page.rev != a.edits[i].rev || a.page.w != a.detail_w() || a.page.light != a.light)
+}
+
+pub fn App.set_page(mut a: App, move g: MdPage) {
+    let .Some(i) = a.active_ix() else { return }
+    // Edits and reloads keep the place; another file starts at its top.
+    g.scroll = if a.page.path == a.edits[i].path { clamp_scroll(a.page.scroll, g.h, a.editor_h()) } else { 0.0 }
+    if a.page.path == a.edits[i].path && a.page.rev == a.edits[i].rev && a.page.w == g.w { g.from = a.page.from; g.to = a.page.to; g.press = a.page.press }
+    g.path = a.edits[i].path.clone()
+    g.rev = a.edits[i].rev
+    a.page = move g
+}
+
+/// The run and byte nearest to a place on the page.
+priv fn text_at(g: MdPage, mut v: ui.View<Msg>, x: f32, y: f32) -> (u64, u64) {
+    let best: Option<u64> = .None
+    let near: f32 = 0.0
+    let above: Option<u64> = .None
+    for i in 0..g.runs.len() {
+        let r = g.runs[i]
+        if y >= r.y + r.h { above = .Some(i); continue }
+        if y < r.y { continue }
+        let away = if x < r.x { r.x - x } else if x > r.x + r.w { x - r.x - r.w } else { 0.0 }
+        if best is .None || away < near { best = .Some(i); near = away }
+    }
+    let .Some(i) = best else { return match above { .Some(k) => (k, g.runs[k].text.len()), .None => (0, 0) } }
+    let r = g.runs[i]
+    let font = ui.Font.sized(r.size, r.face)
+    let k: u64 = 0
+    let before: f32 = 0.0
+    while k < r.text.len() {
+        let next = k + 1
+        while next < r.text.len() && r.text.byte(next) & 0xC0 == 0x80 { next += 1 }
+        let w = v.measure_text(r.text[0..next].clone(), font)
+        if x - r.x < (before + w) / 2.0 { break }
+        before = w
+        k = next
+    }
+    (i, k)
+}
+
+pub fn md_view(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+    let g = a.page
+    let scroll = clamp_scroll(g.scroll, g.h, view)
+    let any = g.from != g.to && !g.runs.is_empty()
+    let lo: (u64, u64) = if any { text_at(g, mut v, g.from.x, g.from.y) } else { (0, 0) }
+    let hi: (u64, u64) = if any { text_at(g, mut v, g.to.x, g.to.y) } else { (0, 0) }
+    if hi.0 < lo.0 || (hi.0 == lo.0 && hi.1 < lo.1) { let t = lo; lo = hi; hi = t }
+    let picked = ""
+    if any { for k in lo.0..=hi.0 {
+        let r = g.runs[k]
+        if k > lo.0 && r.para != g.runs[k - 1].para { picked.push(if r.y == g.runs[k - 1].y { "\t" } else { "\n" }) }
+        let start = if k == lo.0 { lo.1 } else { 0 }
+        let end = if k == hi.0 { hi.1 } else { r.text.len() }
+        if end > start { picked.push(r.text[start..end]) }
+    } }
+    v.stack("editor", ui.Box { w: fixed(w), h: fixed(view), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for b in g.boxes {
+            if b.y + b.h < scroll || b.y > scroll + view { continue }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x, b.y - scroll, b.w, b.h), fill: rgba(l, b.color, b.alpha), radius: b.radius })
+        }
+        for k in 0..g.runs.len() {
+            let r = g.runs[k]
+            if r.y + r.h < scroll || r.y > scroll + view { continue }
+            let y = r.y - scroll
+            if any && k >= lo.0 && k <= hi.0 {
+                let font = ui.Font.sized(r.size, r.face)
+                let start = if k == lo.0 { v.measure_text(r.text[0..lo.1].clone(), font) } else { 0.0 }
+                let end = if k == hi.0 { v.measure_text(r.text[0..hi.1].clone(), font) } else { r.w }
+                if end > start { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + start, y, end - start, r.h), fill: rgba(l, ACCENT, 0.35) }) }
+            }
+            let _ = v.paint_text(r.text, ui.PaintText { at: ui.Rect.new(r.x, y + (r.h - r.size * 1.25) / 2.0, r.w + 200.0, r.size * 1.4), color: rgb(l, r.color), font: ui.Font.sized(r.size, r.face) })
+            if !r.link.is_empty() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x, y + r.h - 4.0, r.w, 1.0), fill: rgba(l, ACCENT, 0.45) }) }
+            if r.strike { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x, y + r.h / 2.0, r.w, 1.0), fill: rgb(l, r.color) }) }
+        }
+        for t in g.tasks {
+            if t.y + MD_BOX < scroll || t.y > scroll + view { continue }
+            let y = t.y - scroll
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(t.x, y, MD_BOX, MD_BOX), fill: rgb(l, if t.done { ACCENT } else { MUTED }), radius: 3.0 })
+            if t.done { let _ = v.paint_text("✓", ui.PaintText { at: ui.Rect.new(t.x + 1.5, y - 1.0, 20.0, 15.0), color: ui.Color.from_rgb(0xFFFFFF, 1.0), font: ui.Font.sized(10.5, ui.FACE_BOLD) }) }
+            else { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(t.x + 1.0, y + 1.0, MD_BOX - 2.0, MD_BOX - 2.0), fill: rgb(l, CANVAS), radius: 2.0 }) }
+        }
+        if g.h > view { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, scroll * view / g.h, 5.0, std.f32.max(view * view / g.h, 20.0)), fill: rgba(l, MUTED, 0.35), radius: 2.5 }) }
+        for k in 0..g.pics.len() {
+            let p = g.pics[k]
+            if p.y + p.h < scroll || p.y > scroll + view { continue }
+            // Scrolled partly out: the box around it starts at the top and is clipped, the picture hangs out above.
+            let y = p.y - scroll
+            v.col_ix(k, ui.Box { w: fixed(p.x + p.w), h: fixed(y + p.h), justify: .End, align: .End }) { mut v =>
+                v.image("i", ui.Size { w: p.w, h: p.h }, p.id)
+                v.describe_image(p.alt)
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dy, .. } => .Send(.Md(.Scroll(dy)))
+        .Down { button, .. } => {
+            if !(button is .Left) { return .Pass }
+            let y = ev.y + scroll
+            for t in g.tasks { if ev.x >= t.x - 4.0 && ev.x <= t.x + MD_BOX + 4.0 && y >= t.y - 4.0 && y <= t.y + MD_BOX + 4.0 { return .Send(.Md(.Task(t.line))) } }
+            .Send(.Md(.Press { x: ev.x, y, extend: ev.mods.shift }))
+        }
+        .Move => if g.press { .Send(.Md(.Drag { x: ev.x, y: ev.y + scroll })) } else { .Pass }
+        .Up { .. } | .Cancel => if g.press {
+            let y = ev.y + scroll
+            let to = ""
+            for r in g.runs { if !r.link.is_empty() && ev.x >= r.x && ev.x <= r.x + r.w && y >= r.y && y <= r.y + r.h { to = r.link.clone() } }
+            for p in g.pics { if ev.x >= p.x && ev.x <= p.x + p.w && y >= p.y && y <= p.y + p.h { to = if p.link.is_empty() { "zoom:${p.key}" } else { p.link.clone() } } }
+            .Send(.Md(.Release(to)))
+        } else { .Pass }
+        .Key { key: .Char { ch }, .. } => if !ev.mods.cmd || ev.mods.shift || ev.mods.opt { .Pass } else if ch == 'c' && !picked.is_empty() { .Send(.CopyQuiet(picked.clone())) } else if ch == 'a' { .Send(.Md(.All)) } else { .Pass }
+        .Key { key, .. } => if ev.mods.cmd || ev.mods.opt || ev.mods.ctrl { .Pass } else { match key {
+            .Down => .Send(.Md(.Scroll(40.0))), .Up => .Send(.Md(.Scroll(-40.0)))
+            .PageDown | .Space => .Send(.Md(.Scroll(view * 0.9))), .PageUp => .Send(.Md(.Scroll(0.0 - view * 0.9)))
+            .Home => .Send(.Md(.To(false))), .End => .Send(.Md(.To(true)))
+            _ => .Pass
+        } }
+        _ => .Pass
+    } }
+}
+
+priv fn skip_blanks(t: [u8], from: u64, end: u64) -> u64 {
+    let k = from
+    while k < end && (t[k] == ' ' || t[k] == '\t') { k += 1 }
+    k
+}
+
+/// Where the mark of the task on `line` (1-based) is, or `None` when that line isn't a task.
+pub fn task_mark(text: [u8], line: u64) -> Option<u64> {
+    let at: u64 = 0
+    for _ in 1..line { at = std.bytes.find_byte(text, at, text.len(), '\n') + 1; if at > text.len() { return .None } }
+    let end = std.bytes.find_byte(text, at, text.len(), '\n')
+    at = skip_blanks(text, at, end)
+    while at < end && text[at] == '>' { at = skip_blanks(text, at + 1, end) }
+    if at >= end { return .None }
+    if text[at] == '-' || text[at] == '*' || text[at] == '+' { at += 1 }
+    else {
+        let from = at
+        while at < end && text[at] >= '0' && text[at] <= '9' { at += 1 }
+        if at == from || at - from > 9 || at >= end || (text[at] != '.' && text[at] != ')') { return .None }
+        at += 1
+    }
+    let after = skip_blanks(text, at, end)
+    if after == at || after + 2 >= end || text[after] != '[' || text[after + 2] != ']' { return .None }
+    let c = text[after + 1]
+    if c == ' ' || c == 'x' || c == 'X' { .Some(after + 1) } else { .None }
+}
+
+pub fn App.md_cmd(mut a: App, c: MdCmd) {
+    let .Some(i) = a.active_ix() else { return }
+    match c {
+        .Scroll(dy) => a.page.scroll = clamp_scroll(a.page.scroll + dy, a.page.h, a.editor_h())
+        .To(end) => a.page.scroll = if end { clamp_scroll(a.page.h, a.page.h, a.editor_h()) } else { 0.0 }
+        .Task(line) => {
+            let .Some(at) = task_mark(a.edits[i].text, line) else { return }
+            let was = a.edits[i].dirty
+            let mark = if a.edits[i].text[at] == ' ' { "x" } else { " " }
+            a.edits[i].select(Sel { anchor: at, caret: at + 1 })
+            a.edits[i].insert(mark)
+            // Like the Swift app: saved at once, unless there were unsaved edits.
+            if !was { a.save() }
+        }
+        .Press { x, y, extend } => { if !extend { a.page.from = MdPoint { x, y } }; a.page.to = MdPoint { x, y }; a.page.press = true; a.focus = .Editor }
+        .Drag { x, y } => {
+            // A press that shakes a little is still a click.
+            if a.page.from == a.page.to && std.f32.abs(x - a.page.from.x) + std.f32.abs(y - a.page.from.y) < 4.0 { return }
+            a.page.to = MdPoint { x, y }
+            let shown = y - a.page.scroll
+            if shown < 0.0 { a.page.scroll = clamp_scroll(a.page.scroll + shown, a.page.h, a.editor_h()) } else if shown > a.editor_h() { a.page.scroll = clamp_scroll(a.page.scroll + shown - a.editor_h(), a.page.h, a.editor_h()) }
+        }
+        .Release(to) => { a.page.press = false; if a.page.from == a.page.to && !to.is_empty() { if to.starts_with("zoom:") { a.zoom_open(to[5..to.len()].clone()) } else { a.md_cmd(.Link(to.clone())) } } }
+        .All => { a.page.from = MdPoint {}; a.page.to = MdPoint { x: a.page.w, y: a.page.h } }
+        .Link(to) => {
+            if to.starts_with("#") {
+                let name = to[1..to.len()].clone()
+                for h in a.page.anchors { if h.0 == name { a.page.scroll = clamp_scroll(h.1 - 12.0, a.page.h, a.editor_h()); return } }
+            } else if to.contains(":") { a.send(.OpenUrl { url: to.clone() }) }
+            else {
+                let bare = to.split("#")[0].clone()
+                let dir = dir_name(a.edits[i].path)
+                let path = if bare.starts_with("/") { "${a.repo_path()}$bare" } else { "$dir$bare" }
+                a.open_at(Loc { path: std.path.normalize(path) }, false)
+            }
+        }
+    }
+}
+
+pub fn is_markdown(path: str) -> bool { let x = language_of(path); x == "md" || x == "markdown" || x == "mdx" }

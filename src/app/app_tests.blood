@@ -1,0 +1,112 @@
+/// The window without a screen (`ui.Scene`): clicking, scrolling, tabs and history.
+namespace sightline
+
+priv fn sample() -> App {
+    let a = App {}
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }, Repo { path: "/w/web", rel: "web" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 .M N... 1 1 1 a b src/a.ts\01 M. N... 1 1 1 a b src/b.ts\0"), prints: [] })
+    a.receive(.Status { repo: 1, status: parse_status("# branch.head dev\0"), prints: [] })
+    a.outbox.clear()
+    a
+}
+
+priv fn settle(mut a: App) {
+    for _ in 0..8u64 { for j in std.mem.replace(mut a.outbox, []) { match j {
+        .Diff { ticket, .. } => a.receive(.Doc { ticket, doc: build_diff("@@ -1,2 +1,2 @@\n a\n-b\n+c\n", 100), colors: Colors {} })
+        .ReadRaw { path } => a.receive(.Raw { path: path.clone(), raw: [120, 10, 121, 10], ok: true })
+        _ => {}
+    } } }
+}
+
+priv fn step(a: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn apply(mut a: App, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { a.update(move m); move c }
+
+test "window: clicking a repo, then a file, shows its diff" {
+    let a = sample()
+    let w = ui.Scene.open<Msg>(256, 1360.0, 860.0)
+    step(a, mut w)
+    // First repo row: below the filter (48) and its group header (26).
+    w.input_with(mut a, .Down { x: 60.0, y: 95.0 }, draw, apply)
+    w.input_with(mut a, .Up { x: 60.0, y: 95.0 }, draw, apply)
+    assert a.repo == .Some(0)
+    // Staged files come first, like the Swift list.
+    assert a.sel_path == "src/b.ts" && a.sel_area == .Staged
+    settle(mut a)
+    assert a.doc.additions == 1
+    step(a, mut w)
+    w.input_with(mut a, .Down { x: 300.0, y: 255.0 }, draw, apply)
+    w.input_with(mut a, .Up { x: 300.0, y: 255.0 }, draw, apply)
+    assert a.sel_path == "src/a.ts" && a.sel_area == .Unstaged
+}
+
+test "window: wheel scrolling stops at both ends" {
+    let a = sample()
+    a.update(.SelectRepo(0))
+    settle(mut a)
+    let raw = "@@ -0,0 +1,500 @@\n"
+    for i in 0..500u64 { raw.push("+l${i}\n") }
+    a.receive(.Doc { ticket: a.ticket, doc: build_diff(raw, 9999), colors: Colors {} })
+    let w = ui.Scene.open<Msg>(256, 1360.0, 860.0)
+    step(a, mut w)
+    w.input_with(mut a, .Wheel { x: 900.0, y: 400.0, dy: 100.0 }, draw, apply)
+    assert a.scroll_y == 100.0
+    w.input_with(mut a, .Wheel { x: 900.0, y: 400.0, dy: 99999.0 }, draw, apply)
+    assert a.scroll_y == 500.0 * ROW + 8.0 - 820.0
+    w.input_with(mut a, .Wheel { x: 900.0, y: 400.0, dy: -99999.0 }, draw, apply)
+    assert a.scroll_y == 0.0
+}
+
+test "overview: a mark sits where its rows are on the shared scale" {
+    // 1000 rows, 500 pt view: row 500 is in the middle.
+    let content = 1000.0 * ROW + 8.0
+    let (y, h) = overview_mark(500, 510, content, 500.0)
+    assert std.f32.abs(y - 250.0) < 0.2 && std.f32.abs(h - 5.0) < 0.1
+    // A document shorter than the view isn't stretched.
+    let (short, _) = overview_mark(2, 3, 100.0, 500.0)
+    assert short == DIFF_INSET + 2.0 * ROW
+}
+
+test "⌘W empties the tab bar across repos, ✕ stays in the repo" {
+    let a = sample()
+    a.update(.SelectRepo(0))
+    for p in ["/w/api/1", "/w/api/2", "/w/web/3"] { let _ = a.tabs.open(p, false) }
+    a.update(.SelectTab(0))
+    for _ in 0..3u64 { a.update(.CloseActive) }
+    assert a.tabs.paths.is_empty()
+
+    for p in ["/w/api/1", "/w/web/3"] { let _ = a.tabs.open(p, false) }
+    a.update(.SelectTab(0))
+    a.update(.CloseTab(0))
+    assert a.tabs.paths.len() == 1 && a.tabs.active == "" && a.repo == .Some(0)
+}
+
+test "a late diff never replaces a newer one" {
+    let a = sample()
+    a.update(.SelectRepo(0))
+    let old = a.ticket
+    a.update(.SelectFile(0))
+    a.receive(.Doc { ticket: old, doc: DiffDoc.of_message("old"), colors: Colors {} })
+    assert a.doc.message != "old" && a.loading
+}
+
+test "dates" {
+    assert day_of(0) == "1970-01-01" && day_of(1709164800) == "2024-02-29" && day_of(1767225599) == "2025-12-31"
+}
+
+test "file history follows the open tab and ignores answers for another file" {
+    let a = opened()
+    a.open_at(Loc { path: "/w/api/a.ts" }, false)
+    a.update(.FileHistory(true))
+    assert a.history_of == "a.ts" && a.panel == .History
+    a.receive(.Log { repo: a.repo ?? 9, skip: 0, of: "", commits: parse_log("s\x1fs\x1fn\x1fe\x1f1\x1f\x1f\x1fold\x1e"), unpushed: [] })
+    assert a.commits.is_empty()
+    a.receive(.Log { repo: a.repo ?? 9, skip: 0, of: "a.ts", commits: parse_log("s\x1fs\x1fn\x1fe\x1f1\x1f\x1f\x1fnew\x1e"), unpushed: ["s"] })
+    assert a.commits.len() == 1 && a.unpushed.contains("s")
+    a.update(.FileHistory(false))
+    assert a.history_of.is_empty()
+}

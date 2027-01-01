@@ -1,0 +1,108 @@
+/// The repo list: its order, its filter, and opening a repo.
+namespace sightline
+
+/// One line of the repo sidebar: a section header or a repo.
+pub enum SideRow { Head(str), Item(u64) }
+
+pub fn App.side_rows(a: App) -> Vec<SideRow> {
+    let out: Vec<SideRow> = []
+    let group = ""
+    let started = false
+    let q = std.text.ascii_lower_str(a.repo_filter)
+    let flat = a.set.sort != "folder"
+    for i in a.repo_order() {
+        let r = a.repos[i]
+        let (branch, dirty) = match a.statuses.get_view(i) {
+            .Some(s) => (s.branch.clone(), !s.files.is_empty() || s.ahead > 0)
+            .None => ("", false)
+        }
+        if a.set.only_changed && !dirty { continue }
+        if !q.is_empty() && !std.text.ascii_lower_str(r.rel).contains(q) && !std.text.ascii_lower_str(branch).contains(q)
+            && !std.text.ascii_lower_str(r.name()).contains(q) { continue }
+        let g = if flat { "" } else { r.group() }
+        if !flat && (!started || g != group) {
+            out.push(.Head(if g.is_empty() { "ROOT" } else { std.text.ascii_upper_str(g) }))
+            group = g
+            started = true
+        }
+        out.push(.Item(i))
+    }
+    out
+}
+
+/// Repos in the chosen order; ties keep the folder order.
+pub fn App.repo_order(a: App) -> Vec<u64> {
+    let ids: Vec<u64> = [i for i in 0..a.repos.len()]
+    if a.set.sort == "folder" { return ids }
+    let score: Vec<i64> = []
+    for i in ids {
+        let p = a.repos[i].path.clone()
+        score.push(match a.set.sort {
+            "recent" => match a.set.opened.get_view(p) { .Some(t) => t, .None => 0 }
+            "opened" => match a.set.counts.get_view(p) { .Some(n) => n.to_i64(), .None => 0 }
+            _ => match a.statuses.get_view(i) { .Some(s) => s.changed_count().to_i64(), .None => 0 }
+        })
+    }
+    ids.sort_by { x, y => if score[x] == score[y] { if x < y { .Less } else { .Greater } } else if score[x] > score[y] { .Less } else { .Greater } }
+    ids
+}
+
+pub fn App.select_repo(mut a: App, repo: u64) {
+    if a.repo == .Some(repo) || repo >= a.repos.len() { return }
+    // Each repo keeps its own unfinished message.
+    if a.repo.is_some() { let _ = a.drafts.insert(a.repo_path(), a.message.clone()) }
+    a.repo = .Some(repo)
+    let draft = a.drafts.get(a.repo_path()) ?? ""
+    a.set_message(draft)
+    a.sel_path = ""
+    a.file_scroll = 0.0
+    a.history_scroll = 0.0
+    a.history_of = ""
+    a.commits.clear()
+    a.drop_commit()
+    a.branches.clear()
+    a.tabs.active = ""
+    a.tab_diff = false
+    a.kept_path = ""
+    a.full_diff = false
+    a.tree = Tree {}
+    a.pick_from = 0
+    let path = a.repos[repo].path.clone()
+    let _ = a.set.opened.insert(path.clone(), a.now)
+    let _ = a.set.counts.insert(path.clone(), (match a.set.counts.get_view(path) { .Some(n) => n, .None => 0 }) + 1)
+    a.set_dirty = true
+    a.clear_doc()
+    match a.panel {
+        .Changes => a.select_first()
+        .History => a.ask_log(0)
+        _ => { let t = a.last_tab(); if !t.is_empty() { a.tabs.active = t; a.show_tab() } }
+    }
+    if a.panel == .Files { a.load_tree() }
+    a.send(.StatusOf { repo, path: a.repo_path() })
+}
+
+pub fn side_height(rows: Vec<SideRow>) -> f32 {
+    let h: f32 = 0.0
+    for r in rows { h += if r is .Head(_) { HEAD_ROW } else { REPO_ROW } }
+    h
+}
+
+pub fn App.step_repo(mut a: App, down: bool) {
+    let rows = a.side_rows()
+    let y: f32 = 0.0
+    let prev: Option<(u64, f32)> = .None
+    let seen = false
+    let target: Option<(u64, f32)> = .None
+    for r in rows {
+        match r {
+            .Head(_) => y += HEAD_ROW
+            .Item(i) => {
+                if seen && down { target = .Some((i, y)); break }
+                if a.repo == .Some(i) { seen = true; if !down { target = prev; break } }
+                prev = .Some((i, y))
+                y += REPO_ROW
+            }
+        }
+    }
+    if target is .Some(t) { a.select_repo(t.0); a.repo_scroll = in_view(a.repo_scroll, t.1, REPO_ROW, a.win_h - REPO_TOP) }
+}

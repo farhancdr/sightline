@@ -1,0 +1,93 @@
+/// Who last changed the current line.
+namespace sightline
+
+pub struct BlameLine { pub sha: str, pub author: str, pub time: i64, pub summary: str, pub mine: bool = false }
+pub struct Blame { pub path: str = "", pub rev: u64 = 0, pub commits: Vec<BlameLine> = [], pub lines: Vec<u64> = [] }
+
+/// The line under the caret: "you, 2025-01-03 · Fix the parser".
+pub fn App.blame_note(a: App, i: u64) -> str {
+    if !a.set.blame || a.blame.path != a.edits[i].path || a.blame.rev != a.edits[i].rev { return "" }
+    let line = a.edits[i].line_of(a.edits[i].main().caret)
+    if line >= a.blame.lines.len() { return "" }
+    let c = a.blame.commits[a.blame.lines[line]]
+    if c.sha.starts_with("00000000") { return "Not committed yet" }
+    "${if c.mine { "You" } else { c.author }}, ${ago(a.now - c.time)}  ·  ${c.summary}"
+}
+
+/// The commit behind the note, "" when the line isn't committed.
+pub fn App.blame_sha(a: App, i: u64) -> str {
+    if a.blame_note(i).is_empty() { return "" }
+    let c = a.blame.commits[a.blame.lines[a.edits[i].line_of(a.edits[i].main().caret)]]
+    if c.sha.starts_with("00000000") { "" } else { c.sha.clone() }
+}
+
+pub fn ago(s: i64) -> str {
+    let (n, unit) = if s < 60 { return "just now" } else if s < 3600 { (s / 60, "minute") } else if s < 86400 { (s / 3600, "hour") }
+        else if s < 2592000 { (s / 86400, "day") } else if s < 31536000 { (s / 2592000, "month") } else { (s / 31536000, "year") }
+    if n == 1 { "1 $unit ago" } else { "$n ${unit}s ago" }
+}
+
+pub fn App.ask_blame(mut a: App) {
+    let .Some(i) = a.active_ix() else { return }
+    if !a.set.blame || a.edits[i].read_only || a.edits[i].len() > MAX_HIGHLIGHT || a.repo_of(a.edits[i].path) is .None { a.blame_due = false; return }
+    a.blame_due = false
+    a.send(.Blame { repo: a.repo_path(), path: a.edits[i].path.clone(), text: a.edits[i].text.clone(), rev: a.edits[i].rev, scratch: a.scratch.clone() })
+}
+
+pub fn parse_blame(out: [u8], mine: str) -> Blame {
+    let b = Blame {}
+    let known: Map<str, u64> = Map.new()
+    let current: u64 = 0
+    let at: u64 = 0
+    let head = true
+    while at < out.len() {
+        let end = std.bytes.find_byte(out, at, out.len(), '\n')
+        let l = out[at..end]
+        at = end + 1
+        if l.len() > 0 && l[0] == '\t' { b.lines.push(current); head = true; continue }
+        if head {
+            // "<sha> <old line> <new line> [<count>]"; details follow only the first time a commit appears.
+            let sha = text_of(l[0..std.bytes.find_byte(l, 0, l.len(), ' ')])
+            head = false
+            current = match known.get_view(sha) { .Some(i) => i, .None => {
+                b.commits.push(BlameLine { sha: sha.clone(), author: "", time: 0, summary: "" })
+                let _ = known.insert(sha, b.commits.len() - 1)
+                b.commits.len() - 1
+            } }
+            continue
+        }
+        let gap = std.bytes.find_byte(l, 0, l.len(), ' ')
+        if gap >= l.len() { continue }
+        let v = text_of(l[gap + 1..l.len()])
+        match text_of(l[0..gap]) {
+            "author" => b.commits[current].author = v
+            "author-mail" => b.commits[current].mine = !mine.is_empty() && v == "<$mine>"
+            "author-time" => b.commits[current].time = number(v).to_i64()
+            "summary" => b.commits[current].summary = v
+            _ => ()
+        }
+    }
+    b
+}
+
+/// Blames the text in the editor, so unsaved edits don't shift lines. `scratch` holds it for git.
+pub fn blame_of(repo: str, path: str, text: [u8], rev: u64, scratch: str) -> Blame needs { std.sys.Process, std.sys.Fs } {
+    let rel = path[repo.len() + 1..path.len()].clone()
+    let args: Vec<str> = ["blame", "--porcelain"]
+    let same = match try std.sys.Fs.read(path) { .Ok(disk) => std.bytes.eq(disk, text), .Err(_) => false }
+    if !same {
+        let _ = try std.sys.Fs.make_dir_all(dir_name(scratch))
+        let _ = try std.sys.Fs.write_atomic(scratch, text)
+        args.push("--contents")
+        args.push(scratch.clone())
+    }
+    args.push("--")
+    args.push(rel)
+    let mine = match try git(repo, ["config", "user.email"], 1) { .Ok(m) => text_of(m).trim().clone(), .Err(_) => "" }
+    // A new file has no blame: that isn't worth an error.
+    let b = match try git(repo, args) { .Ok(out) => parse_blame(out, mine), .Err(_) => Blame {} }
+    if !same { let _ = try std.sys.Fs.remove(scratch) }
+    b.path = path.clone()
+    b.rev = rev
+    b
+}

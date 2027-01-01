@@ -1,0 +1,114 @@
+/// What a window needs between two frames: title bar, cursor, clipboard, pictures, page layout, terminals.
+namespace sightline
+
+priv const TERM_FACE: u8 = 16
+
+/// A Nerd Font's file when one is installed (prompt icons), else "" for the system's monospaced font.
+priv fn nerd_font(home: str) -> str needs { std.sys.Fs } {
+    let best = ""
+    for dir in ["$home/Library/Fonts", "/Library/Fonts"] {
+        for e in std.sys.Fs.list(dir) ?? [] {
+            if e.name.contains("NerdFontMono-Regular") { return "$dir/${e.name}" }
+            if best.is_empty() && e.name.contains("NerdFont-Regular") { best = "$dir/${e.name}" }
+        }
+    }
+    best
+}
+
+priv fn term_cell(sh: ui.Window, face: u8) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let base = ui.terminal.CellMetrics.default_mono()
+    let w = sh.measure_text("MMMMMMMMMM", 12.0, face, "") / 10.0
+    let cell_w = if w > 2.0 { w } else { base.cell_w }
+    match sh.font_metrics(12.0, face) {
+        .Some(f) => if f.valid() { ui.terminal.CellMetrics { cell_w, cell_h: std.f32.max(f.line_h() * 1.08, 12.0), ascent: f.ascent, descent: f.descent, ..base } } else { ui.terminal.CellMetrics { cell_w, ..base } }
+        .None => ui.terminal.CellMetrics { cell_w, ..base }
+    }
+}
+
+priv fn lay_out(sh: ui.Window, blocks: Vec<MdBlock>, width: f32, place: MdPlace, pics: Vec<Pic>) -> MdPage needs { ui.WindowHost } {
+    md_layout(blocks, width, place, pics) { t, face, pt => sh.measure_text(t, pt, face, "") }
+}
+
+/// What a window needs between two frames: title bar, cursor, clipboard, pictures, page layout, terminals.
+priv fn tend(mut w: Win, mut r: ui.app.Runner<u64, WinMsg>, mut live: Vec<Live>, program: str, front: bool, pipe: i32)
+    needs { ui.WindowHost, std.sys.Clock, std.os.Libc, MacUi, pty.PtySys }
+{
+    let id = w.app.win
+    w.app.now = std.sys.Clock.wall().ns / 1_000_000_000
+    let light = w.app.set.theme == "light" || (w.app.set.theme != "dark" && MacUi.dark() == 0)
+    if w.app.light != light { w.app.light = light; r.wake_now() }
+    if r.is_open(id) {
+        let under = match w.app.status() { .Some(s) => s.head_label(), .None => "" }
+        let text = menu_text(w.app.menu_items(), 1)
+        let now = "$front$text$under"
+        if now != w.shown && MacUi.show(pipe, id, if front { 1 } else { 0 }, std.bytes.of_str(text), std.bytes.of_str(under)) == 1 { w.shown = now }
+        if !w.measured {
+            w.measured = true
+            let _ = r.with_window(id) { mut sh => w.app.cell = term_cell(sh, w.app.term_face) }
+        }
+    }
+    if r.window(id) is .Some(info) { w.app.win_w = info.w; w.app.win_h = info.h }
+    if w.app.focus != .None && w.app.focus != w.app.focused {
+        let key = focus_key(w.app.focus, w.app.panel)
+        let none: u8 = 0
+        let _ = r.send(mut none, id, WinMsg { win: id, msg: .Poll }, { mut _n, move _m, mut cmds => cmds.focus(key) })
+        r.wake_now()
+    }
+    w.app.focused = w.app.focus
+    if std.mem.replace(mut w.app.clip, .None) is .Some(text) { let _ = r.with_window(id) { mut sh => { let _ = sh.clipboard_write(text) } } }
+    let edge = w.app.edge.is_some() || w.app.sizing.is_some() || w.app.on_divider || w.app.dividing
+    if edge != w.resizing { w.resizing = edge; let _ = r.with_window(id) { mut sh => { let _ = sh.set_cursor(if edge { .ResizeEW } else { .Default }) } } }
+    if std.mem.replace(mut w.app.beep, false) { MacUi.beep() }
+    if w.app.want_paste {
+        w.app.want_paste = false
+        let text = ""
+        let _ = r.with_window(id) { mut sh => text = sh.clipboard_read() ?? "" }
+        w.app.update(.Pasted(text))
+        r.wake_now()
+    }
+    tend_pictures(mut w.app, mut r)
+    if run_terminals(mut w.app, mut live, program) { r.wake_now() }
+}
+
+/// Starts diagrams, uploads decoded pictures, lets go of old ones and lays the Markdown page out again.
+priv fn tend_pictures(mut a: App, mut r: ui.app.Runner<u64, WinMsg>) needs { ui.WindowHost, MacUi } {
+    for i in 0..a.pics.len() {
+        if a.pics[i].asked { continue }
+        a.pics[i].asked = true
+        let parts = a.pics[i].key.split("|")
+        a.pics[i].ticket = MacUi.diagram(std.bytes.of_str(a.pics[i].key[parts[0].len() + parts[1].len() + 2..a.pics[i].key.len()].clone()), if parts[1] == "dark" { 1 } else { 0 })
+    }
+    let arrived = std.mem.replace(mut a.arrived, [])
+    for p in mut arrived {
+        let id = ui.ImageId.none()
+        if p.tw > 0 { let _ = r.with_window(a.win) { mut sh => id = sh.upload_image(p.rgba.view_of(), p.tw, p.th) } }
+        a.picture_done(p.key, id, p.w, p.h)
+        if p.tw > 0 { let pixels: [u8] = std.buf.slice_mut<u8>(mut p.rgba, 0u64, p.tw * p.th * 4); MacUi.forget(mut pixels) }
+    }
+    a.drop_pictures()
+    if !a.unused.is_empty() { let old = std.mem.replace(mut a.unused, []); let _ = r.with_window(a.win) { mut sh => { for id in old { sh.release_image(id) } } } }
+    if a.md_stale() {
+        let blocks = md_blocks(text_of(a.edits[a.active_ix() ?? 0].text))
+        let page = MdPage {}
+        let width = a.detail_w()
+        let place = MdPlace { dir: dir_name(a.edits[a.active_ix() ?? 0].path), root: a.repo_path(), light: a.light }
+        let _ = r.with_window(a.win) { mut sh => page = lay_out(sh, blocks, width, place, a.pics) }
+        a.set_page(move page)
+        a.sort_pictures()
+        r.wake_now()
+    }
+}
+
+/// Hands finished Mermaid diagrams to the window that asked.
+priv fn finish_diagrams(mut d: Desk) needs { MacUi } {
+    loop {
+        let t = MacUi.diagram_done()
+        if t == 0 { return }
+        let ticket = if t < 0 { 0 - t } else { t }
+        for n in 0..d.wins.len() {
+            let .Some(i) = d.wins[n].app.pics.find_index({ p => p.ticket == ticket }) else { continue }
+            let key = d.wins[n].app.pics[i].key.clone()
+            if t < 0 { d.wins[n].app.picture_done(key, ui.ImageId.none(), 0.0, 0.0) } else { d.wins[n].app.send(.Picture { key, from: "diagram:$t" }) }
+        }
+    }
+}

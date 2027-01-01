@@ -1,0 +1,121 @@
+/// The Swift app's own expectations for diffs (`swift/Tests/SightlineTests`), and syntax colors.
+namespace sightline
+
+/// c context, r removed, a added, . filler, s separator.
+priv fn kind_char(k: RowKind) -> str {
+    match k { .Context => "c", .Removed => "r", .Added => "a", .Filler => ".", .Separator => "s" }
+}
+
+priv fn kinds(d: DiffDoc, side: str) -> str {
+    let out = ""
+    match side {
+        "left" => for r in d.rows { out.push(kind_char(r.left.kind)) }
+        "right" => for r in d.rows { out.push(kind_char(r.right.kind)) }
+        _ => for r in d.inline { out.push(kind_char(r.cell.kind)) }
+    }
+    out
+}
+
+priv fn right_text(d: DiffDoc) -> str {
+    let out = ""
+    for r in d.rows { out.push(d.cell_text(r.right)); out.push("\n") }
+    out
+}
+
+priv fn left_text(d: DiffDoc) -> str {
+    let out = ""
+    for r in d.rows { out.push(d.cell_text(r.left)); out.push("\n") }
+    out
+}
+
+test "diff: side-by-side alignment" {
+    let raw = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,6 +1,5 @@\n const a = 1;\n-const fontFamily = x || y;\n-theme.style = fontFamily;\n-return codes;\n+return apply(codes, x);\n }\n@@ -20,2 +19,3 @@\n tail();\n+added();\n end();"
+    let d = build_diff(raw, DEFAULT_ROW_LIMIT)
+    assert d.message == ""
+    assert d.additions == 2 && d.deletions == 3
+    assert kinds(d, "left") == "crrrcsc.c"
+    assert kinds(d, "right") == "ca..cscac"
+    assert kinds(d, "inline") == "crrracscac"
+    assert d.change_rows.len() == 2 && d.change_rows[0] == 1 && d.change_rows[1] == 7
+    assert d.rows[8].left.number == 21 && d.rows[7].right.number == 20
+    assert left_text(d).contains("⋯ 14 unchanged lines")
+}
+
+test "diff: changed characters" {
+    assert changed_ranges("const x = foo(a);", "const x = bar(a);") == .Some(Changed { at: 10, a_len: 3, b_len: 3 })
+    assert changed_ranges("abc", "xyz") == .None
+    // é and è share their first byte: the range must not split them.
+    assert changed_ranges("xé", "xè") == .Some(Changed { at: 1, a_len: 2, b_len: 2 })
+}
+
+test "diff: new file and binary" {
+    let d = build_diff("@@ -0,0 +1,2 @@\n+one\n+two\n", DEFAULT_ROW_LIMIT)
+    assert kinds(d, "left") == ".." && kinds(d, "right") == "aa"
+    assert d.one_sided()
+    let b = build_diff("diff --git a/x b/x\nBinary files a/x and b/x differ\n", DEFAULT_ROW_LIMIT)
+    assert b.message == "Binary file changed"
+}
+
+test "diff: CRLF files show their changes" {
+    let d = build_diff("@@ -1,3 +1,3 @@\n a\r\n-b\r\n+c\r\n d\r\n", DEFAULT_ROW_LIMIT)
+    assert kinds(d, "left") == "crc"
+    assert right_text(d) == "a\nc\nd\n"
+    assert d.additions == 1 && d.deletions == 1
+}
+
+test "diff: line-ending-only changes are visible" {
+    let crlf = build_diff("@@ -1 +1 @@\n-a\r\n+a\n", DEFAULT_ROW_LIMIT)
+    assert left_text(crlf) == "a␍\n" && right_text(crlf) == "a\n"
+    let eof = build_diff("@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n", DEFAULT_ROW_LIMIT)
+    assert left_text(eof) == "a  ⊘ No newline at end of file\n" && right_text(eof) == "a\n"
+}
+
+test "diff: one git line is one row" {
+    let d = build_diff("@@ -1,2 +1,4 @@\n a\u{2028}b\u{0C}c\rd\u{85}e\n+\u{301}x\n+“quoted” é\n z\n", DEFAULT_ROW_LIMIT)
+    assert kinds(d, "right") == "caac"
+    assert right_text(d).starts_with("a␤b␌c␍d␤e\n")
+    assert right_text(d).contains("“quoted” é")
+}
+
+test "diff: changes past the row limit are shown" {
+    let raw = "@@ -1,3000 +1,3001 @@\n"
+    for i in 1..=3000u64 {
+        raw.push(" l${i}\n")
+        if i == 2900 { raw.push("+late\n") }
+    }
+    let d = build_diff(raw, 1000)
+    assert d.truncated && d.additions == 1 && d.change_rows.len() == 1
+    let r = d.rows[d.change_rows[0]]
+    assert r.right.kind == .Added && r.right.number == 2901
+    assert right_text(d).contains("⋯ 2500 unchanged lines")
+
+    let more = "@@ -0,0 +1,5000 @@\n"
+    for i in 1..=5000u64 { more.push("+l${i}\n") }
+    let cut = build_diff(more, 1000)
+    assert cut.additions == 5000 && cut.rows.len() == 1001
+    assert cut.rows[1000].right.kind == .Separator
+}
+
+test "diff: diffs without lines explain themselves" {
+    assert build_diff("diff --git a/x b/x\nold mode 100644\nnew mode 100755\n", 9).message == "File mode changed from 100644 to 100755"
+    assert build_diff("diff --git a/o b/x\nsimilarity index 100%\nrename from o\nrename to x\n", 9).message == "Renamed from o, no content changes"
+    assert build_diff("diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n", 9).message == "New empty file"
+}
+
+test "diff: overview runs" {
+    let d = build_diff("@@ -1,4 +1,5 @@\n a\n-b\n-c\n+d\n e\n+f\n+g\n", DEFAULT_ROW_LIMIT)
+    let runs = d.runs(false, .Added)
+    assert runs.len() == 2
+    assert runs[0] == Run { start: 1, end: 2, kind: .Added }
+    assert runs[1] == Run { start: 4, end: 6, kind: .Added }
+}
+
+test "highlight: every line keeps its own colors, comments carry over" {
+    let d = build_diff("@@ -1,3 +1,3 @@\n /* open\n-let a = 1\n+still */ let b = 2\n return\n", DEFAULT_ROW_LIMIT)
+    let c = highlight(d, "x.ts")
+    assert c.of(d.rows[0].right, false)[0].tone is .Comment
+    assert c.of(d.rows[1].right, false)[0].tone is .Comment
+    assert c.of(d.rows[1].left, true).len() > 0
+    let last = c.of(d.rows[2].right, false)
+    assert last.len() == 1 && last[0].tone is .Keyword
+}

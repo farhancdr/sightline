@@ -1,0 +1,234 @@
+/// The diff, side by side or inline, and its overview strip.
+namespace sightline
+
+priv fn diff_body(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+    if !a.doc.message.is_empty() { blank(l, mut v, "doc", a.doc.message, "", w, view) }
+    else if a.doc_title.is_empty() { if a.front() == .Commit { blank(l, mut v, "doc.text", if a.commit_files.is_empty() { "No files changed" } else { "" }, "", w, view) } else { blank(l, mut v, "doc.text.magnifyingglass", "No file selected", "", w, view) } }
+    else if a.row_count() == 0 { v.col("empty", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => if a.loading { waiting(l, mut v, "", w) } } }
+    else { diff(a, l, mut v, w, view) }
+}
+
+pub fn line_fill(l: bool, k: RowKind) -> Option<ui.Color> {
+    match k {
+        .Removed => .Some(rgba(l, DELETED, 0.10))
+        .Added => .Some(rgba(l, 0x2EA043, 0.15))
+        .Separator => .Some(rgba(l, 0x388BFD, 0.10))
+        .Filler => .Some(rgba(l, 0xFFFFFE, if l { 0.10 } else { 0.03 }))
+        .Context => .None
+    }
+}
+
+/// One line of code: background, picked and changed characters, then colored text.
+pub fn paint_cell(a: App, l: bool, mut v: ui.View<Msg>, c: Cell, side: u8, row: u64, y: f32, w: f32, gutter: f32, cw: f32) {
+    if line_fill(l, c.kind) is .Some(color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, w, ROW), fill: color }) }
+    if c.kind == .Filler { return }
+    let font = ui.Font.sized(12.0, ui.FACE_MONO)
+    let scroll = if side == 1 { a.scroll_lx } else { a.scroll_x }
+    let x = gutter + 8.0 - scroll
+    let t = a.doc.text.view_of()[c.start..c.start + c.len]
+    if c.kind == .Separator {
+        let _ = v.paint_text(text_of(t), ui.PaintText { at: ui.Rect.new(gutter + 8.0, y, w - gutter - 8.0, ROW), color: rgb(l, MUTED), font })
+        return
+    }
+    if c.em_len > 0 {
+        let from = column_at(t, 0, c.em_at, 0)
+        let to = column_at(t, c.em_at, c.em_at + c.em_len, from)
+        let at = x + from.to_f32() * cw
+        let color = if c.kind == .Removed { rgba(l, DELETED, 0.40) } else { rgba(l, 0x2EA043, 0.40) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, y, std.f32.min((to - from).to_f32() * cw, w - at), ROW), fill: color, radius: 2.0 })
+    }
+    if a.dpick.side == side && !a.dpick.is_empty() {
+        let (lo, hi) = a.dpick.ends()
+        if row >= lo.line && row <= hi.line {
+            let end = column_at(t, 0, t.len(), 0)
+            let from = std.num.min(if row == lo.line { lo.col } else { 0 }, end).to_f32()
+            // A picked line break shows as half a character.
+            let to = if row == hi.line { std.num.min(hi.col, end).to_f32() } else { end.to_f32() + 0.5 }
+            if to > from { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + from * cw, y, (to - from) * cw, ROW), fill: rgba(l, ACCENT, 0.35) }) }
+        }
+    }
+    paint_spans(l, mut v, t, a.colors.of(c, side == 1 || (side == 3 && c.kind == .Removed)), x, y, w, scroll, w - gutter, cw)
+}
+
+/// A line number on its tint, with − or + after it. `sign` leaves room for the mark.
+priv fn paint_number(l: bool, mut v: ui.View<Msg>, picked: bool, k: RowKind, n: u64, x: f32, y: f32, w: f32, sign: bool) {
+    let tint: Option<ui.Color> = match k { .Removed => .Some(rgba(l, DELETED, 0.30)), .Added => .Some(rgba(l, ADDED, 0.30)), _ => line_fill(l, k) }
+    if tint is .Some(c) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, ROW), fill: c }) }
+    if picked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, ROW), fill: rgba(l, ACCENT, 0.35) }) }
+    let ink = rgb(l, if k == .Context && !picked { MUTED } else { TEXT })
+    if n > 0 { let _ = v.paint_text("$n", ui.PaintText { at: ui.Rect.new(x, y + 1.0, w - (if sign { 18.0 } else { 6.0 }), ROW), color: ink, font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) }) }
+    if sign && (k == .Removed || k == .Added) { let _ = v.paint_text(if k == .Removed { "−" } else { "+" }, ui.PaintText { at: ui.Rect.new(x + w - 13.0, y, 12.0, ROW), color: ink, font: ui.Font.sized(12.0, ui.FACE_MONO) }) }
+}
+
+/// The copy button of the gutter row under the pointer.
+pub fn copy_mark(a: App, l: bool, mut v: ui.View<Msg>, side: u8, y0: f32) {
+    let row: Option<u64> = match a.copied { .Line { side: s, row } => if s == side { .Some(row) } else { .None }, _ => .None }
+    let done = row.is_some()
+    if !done { row = match a.hover { .Line { side: s, row: r } => if s == side { .Some(r) } else { .None }, _ => .None } }
+    let .Some(r) = row else { return }
+    let y = y0 + r.to_f32() * ROW
+    if y < 0.0 { return }
+    v.col("copy", ui.Box { w: fixed(17.0), h: fixed(y + ROW), pad: ui.Insets { left: 2.0, top: y + 1.0, right: 0.0, bottom: 0.0 } }) { mut v => symbol(l, mut v, "i", if done { "checkmark" } else { "doc.on.doc" }, 15.0, 9.5, if done { ADDED } else { TEXT }) }
+}
+
+/// Everything a diff's geometry depends on; drawing and the pointer use the same numbers.
+@derive(Copy)
+struct DiffShape { cw: f32, one: f32, numbers: f32, half: f32, area: f32, y0: f32, first: u64, last: u64 }
+
+priv fn diff_shape(a: App, mut v: ui.View<Msg>, w: f32, view: f32) -> DiffShape {
+    let digits: u64 = 3
+    let n = a.doc.max_line
+    while n >= 1000 { digits += 1; n = n / 10 }
+    let one = digits.to_f32() * 7.2 + 36.0
+    let y0 = DIFF_INSET - clamp_scroll(a.scroll_y, a.content_height(), view)
+    let area = w - OVERVIEW_W
+    DiffShape {
+        cw: v.measure_text("0000000000", ui.Font.sized(12.0, ui.FACE_MONO)) / 10.0, one, numbers: if a.shows_inline() { one * 2.0 - 12.0 } else { one }
+        half: std.f32.max(std.f32.min(area * a.set.split, area - 80.0), 80.0), area, y0
+        first: std.f32.max(0.0 - y0 / ROW, 0.0).to_u64(), last: std.num.min(((view - y0) / ROW).to_u64() + 1, a.row_count())
+    }
+}
+
+pub fn diff(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+    let g = diff_shape(a, mut v, w, view)
+    let rows = a.row_count()
+    v.row("body", ui.Box { w: fixed(w), h: fixed(view) }) { mut v =>
+        if a.shows_inline() { column(a, l, mut v, 3, g, g.area, view) } else {
+            column(a, l, mut v, 1, g, g.half, view)
+            column(a, l, mut v, 2, g, g.area - g.half, view)
+        }
+        overview(a, l, mut v, view)
+    }
+    v.on_input { move ev =>
+        let split = !a.shows_inline()
+        let left = split && ev.x < g.half
+        let side: u8 = if !split { 3 } else if left { 1 } else { 2 }
+        let on_line = split && ev.x > g.half - 4.0 && ev.x < g.half + 5.0
+        // While text is being picked the pointer may wander over the other side.
+        let held: u8 = if a.dpress { a.dpick.side } else { side }
+        let x = if held == 2 { ev.x - g.half } else { ev.x }
+        let row = std.f32.max((ev.y - g.y0) / ROW, 0.0).to_u64()
+        let col = (std.f32.max(x - g.numbers - 8.0 + (if held == 1 { a.scroll_lx } else { a.scroll_x }), 0.0) / g.cw + 0.5).to_u64()
+        match ev.kind {
+            .Wheel { dx, dy, .. } => .Send(.ScrollDiff { dx, dy, view: ev.rect.h, left })
+            .Down { button: .Left, clicks } => {
+                if on_line { return if clicks >= 2 { .Send(.Diff(.Divide(0.5))) } else { .Send(.Diff(.Dividing(true))) } }
+                if row >= rows || ev.x > g.area { return .Pass }
+                if x < g.numbers { return if a.cell_at(side, row).number == 0 { .Pass } else { .Send(.Diff(.CopyLine { side, row })) } }
+                if ev.mods.cmd {
+                    let word = cell_word(a.doc.cell_text(a.cell_at(side, row)), (std.f32.max(x - g.numbers - 8.0 + (if left { a.scroll_lx } else { a.scroll_x }), 0.0) / g.cw).to_u64())
+                    return if word.is_empty() { .Pass } else { .Send(.Lookup { word }) }
+                }
+                .Send(.Diff(.Down { side, row, col, clicks: clicks.to_u64(), extend: ev.mods.shift }))
+            }
+            .Move => {
+                if a.dividing { return .Send(.Diff(.Divide(ev.x / g.area))) }
+                if a.dpress { return .Send(.Diff(.Drag { row, col })) }
+                if on_line != a.on_divider { return .Send(.Diff(.OnDivider(on_line))) }
+                let spot: Spot = if !on_line && x >= 0.0 && x < g.numbers && row < rows && a.cell_at(side, row).number > 0 { .Line { side, row } } else { .None }
+                if a.hover == spot { .Pass } else { .Send(.Hover { spot, text: "", x: 0.0, y: 0.0 }) }
+            }
+            .Leave => if a.on_divider { .Send(.Diff(.OnDivider(false))) } else if a.hover is .Line { .. } { .Send(.Hover { spot: .None, text: "", x: 0.0, y: 0.0 }) } else { .Pass }
+            .Up { .. } | .Cancel => if a.dividing { .Send(.Diff(.Dividing(false))) } else if a.dpress { .Send(.Diff(.Up)) } else { .Pass }
+            .Key { key, .. } => if ev.mods.cmd && !ev.mods.shift && !ev.mods.opt && key == (.Char { ch: 'c' }) { .Send(.Diff(.Copy)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// One column of a diff: 1 old, 2 new, 3 inline. The gutter is a box of its own, over text scrolled sideways.
+priv fn column(a: App, l: bool, mut v: ui.View<Msg>, side: u8, g: DiffShape, w: f32, view: f32) {
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(if side == 1 { "left" } else if side == 2 { "right" } else { "inline" }, ui.Box { w: fixed(w), h: fixed(view), style: clip }) { mut v =>
+        let gaps: Vec<(f32, f32)> = []
+        for i in g.first..g.last {
+            let c = a.cell_at(side, i)
+            let y = g.y0 + i.to_f32() * ROW
+            paint_cell(a, l, mut v, c, side, i, y, w, g.numbers, g.cw)
+            if c.kind == .Filler {
+                let n = gaps.len()
+                if n > 0 && gaps[n - 1].1 == y { gaps[n - 1].1 = y + ROW } else { gaps.push((y, y + ROW)) }
+            }
+        }
+        if !gaps.is_empty() { hatch(l, mut v, gaps, w, view) }
+        let bg = v.style(ui.Style { bg: .Some(rgb(l, CANVAS)), clip_children: true })
+        v.stack("numbers", ui.Box { w: fixed(g.numbers), h: fixed(view), style: bg }) { mut v =>
+            for i in g.first..g.last {
+                let y = g.y0 + i.to_f32() * ROW
+                if side == 3 {
+                    let r = a.doc.inline[i]
+                    let k = r.cell.kind
+                    paint_number(l, mut v, a.row_picked(3, i), k, r.old, 0.0, y, g.one - 12.0, false)
+                    paint_number(l, mut v, a.row_picked(3, i), k, r.new, g.one - 12.0, y, g.numbers - g.one + 12.0, true)
+                } else { let c = a.cell_at(side, i); paint_number(l, mut v, a.row_picked(side, i), c.kind, c.number, 0.0, y, g.numbers, true) }
+            }
+            copy_mark(a, l, mut v, side, g.y0)
+        }
+        if side == 2 {
+            let hot = a.dividing || a.on_divider
+            v.col("line", ui.Box { w: fixed(if hot { 2.0 } else { 1.0 }), h: fixed(view), style: v.style(ui.Style { bg: .Some(rgb(l, if hot { ACCENT } else { BORDER })) }) }) { mut v => () }
+        }
+    }
+}
+
+pub fn App.row_picked(a: App, side: u8, row: u64) -> bool {
+    if a.dpick.side != side { return false }
+    let (lo, hi) = a.dpick.ends()
+    row >= lo.line && row <= hi.line && !(row == hi.line && hi.line > lo.line && hi.col == 0)
+}
+
+/// Slanted lines over rows that have nothing on this side.
+priv fn hatch(l: bool, mut v: ui.View<Msg>, gaps: Vec<(f32, f32)>, w: f32, view: f32) {
+    let long: f32 = 0.0
+    for r in gaps { long += w + r.1 - r.0 }
+    // One canvas draws at most 256 lines.
+    let gap = std.f32.max(9.0, long / 240.0)
+    v.canvas("hatch", ui.Size { w, h: view }, |mut c, _| {
+        for r in gaps {
+            c.set_clip(ui.Rect.new(0.0, r.0, w, r.1 - r.0))
+            let tall = r.1 - r.0
+            let x = 0.0 - tall
+            while x < w {
+                c.line(ui.canvas.Pt.new(x, r.1), ui.canvas.Pt.new(x + tall, r.0), ui.canvas.StrokeStyle.plain(rgba(l, MUTED, 0.20)))
+                x += gap
+            }
+        }
+    })
+}
+
+/// Where a run of rows sits on the ruler: marks and the visible box share one scale.
+pub fn overview_mark(start: u64, end: u64, content: f32, view: f32) -> (f32, f32) {
+    let scale = view / std.f32.max(content, view)
+    let y = (DIFF_INSET + start.to_f32() * ROW) * scale
+    let h = std.f32.max((end - start).to_f32() * ROW * scale, 3.0)
+    (std.f32.min(y, view - h), h)
+}
+
+pub fn overview(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
+    let content = a.content_height()
+    v.col("overview", ui.Box { w: fixed(OVERVIEW_W), h: fixed(view), style: st }) { mut v =>
+        {
+            for kind in [RowKind.Removed, RowKind.Added] {
+                let inline = a.shows_inline()
+                let x: f32 = if inline || kind == .Removed { 2.0 } else { 7.5 }
+                let color = if kind == .Removed { DELETED } else { ADDED }
+                for r in a.doc.runs(inline, kind) {
+                    let (y, h) = overview_mark(r.start, r.end, content, view)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, if inline { 10.0 } else { 4.5 }, h), fill: rgb(l, color), radius: 1.0 })
+                }
+            }
+        }
+        if content > view {
+            let scale = view / content
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, a.scroll_y * scale, OVERVIEW_W, std.f32.max(view * scale, 12.0)), fill: rgba(l, MUTED, 0.25) })
+        }
+    }
+    v.on_input { move ev =>
+        let ratio = ev.y / std.f32.max(ev.rect.h, 1.0)
+        match ev.kind {
+            .Down { .. } => .Send(.JumpDiff { ratio, view: ev.rect.h })
+            _ => .Pass
+        }
+    }
+}

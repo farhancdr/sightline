@@ -1,0 +1,108 @@
+/// The right side: what fills it, the welcome page and the open commit.
+namespace sightline
+
+pub fn detail(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.col("detail", ui.Box { w: fixed(w), h: .Fill }) { mut v =>
+        let front = a.front()
+        let top: f32 = 0.0
+        if !a.tabs.paths.is_empty() { tab_bar(a, l, mut v, w); top += TAB_H }
+        if !a.error.is_empty() {
+            let bar = v.style(ui.Style { bg: .Some(rgba(l, DELETED, 0.18)), clip_children: true })
+            v.row("error", ui.Box { h: fixed(ERROR_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: bar }) { mut v =>
+                symbol(l, mut v, "i", "exclamationmark.triangle", 18.0, 13.0, DELETED)
+                line(l, mut v, "t", a.error, 12.0, TEXT)
+                chip(l, mut v, "x", "Dismiss", true, .DismissError)
+            }
+            top += ERROR_H
+        }
+        if front == .File || (front == .Diff && a.tab_diff) { file_head(a, l, mut v, w); top += TOP_H }
+        else if front == .Diff { diff_head(a, l, mut v, w); top += TOP_H }
+        let open = a.active_ix()
+        if open.is_some() && a.finder.open { find_bar(a, l, mut v, w); top += a.find_h() }
+        let view = std.f32.max(h - top - a.term_h(), 40.0)
+        if a.root.is_empty() { welcome(a, l, mut v, w, view) }
+        else if front == .Blank { blank(l, mut v, "folder", "No file open", "Pick a file in the tree, or press ⌘P to search all repos.", w, view) }
+        else if front == .Commit { commit_pane(a, l, mut v, w, view) }
+        else if front == .Diff { diff_body(a, l, mut v, w, view) }
+        else if open is .Some(i) {
+            if !a.edits[i].message.is_empty() { blank(l, mut v, "doc", a.edits[i].message, "", w, view) }
+            else if a.previewing() { md_view(a, l, mut v, w, view) }
+            else { editor(a, i, l, mut v, w, view) }
+        }
+        else { v.col("empty", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => waiting(l, mut v, "", w) } }
+        if a.term_h() > 0.0 { terminal(a, l, mut v, w) }
+    }
+}
+
+pub fn blank(l: bool, mut v: ui.View<Msg>, name: str, title: str, more: str, w: f32, h: f32) {
+    v.col("empty", ui.Box { w: fixed(w), h: fixed(h), justify: .Center }) { mut v => nothing(l, mut v, name, title, more, w) }
+}
+
+priv fn welcome(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+    v.col("welcome", ui.Box { w: fixed(w), h: fixed(h), gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        welcome_art(l, mut v)
+        v.text("t", "Open a root folder", text_style(l, mut v, 18.0, ui.FACE_SEMIBOLD, TEXT))
+        v.text("d", "Sightline scans it for nested git repos.", text_style(l, mut v, 13.0, ui.FACE_REGULAR, MUTED))
+        let white = ui.Color.from_rgb(0xFFFFFF, 1.0)
+        let st = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(if l { 0x0969DA } else { 0x1F6FEB }, 1.0)), hover_bg: .Some(ui.Color.from_rgb(if l { 0x0860CA } else { 0x388BFD }, 1.0)) })
+        v.row("open", ui.Box { w: .Hug, h: fixed(32.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v => v.text("x", "Choose Folder…", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(white) })) }
+        v.on_click(.ChooseRoot)
+    }
+}
+
+/// Two panes of a diff beside a small tree of repos, like the Swift app's illustration.
+priv fn welcome_art(l: bool, mut v: ui.View<Msg>) {
+    v.col("art", ui.Box { w: fixed(320.0), h: fixed(180.0) }) { mut v =>
+        let _ = v.paint_rect(card(l, 20.0, 10.0, 280.0, 160.0, BORDER, 1.0, 12.0))
+        let _ = v.paint_rect(card(l, 21.0, 11.0, 278.0, 158.0, SIDEBAR, 1.0, 11.0))
+        for i in 0..3u64 { let _ = v.paint_rect(card(l, 34.0 + i.to_f32() * 12.0, 22.0, 7.0, 7.0, if i == 0 { DELETED } else if i == 1 { MODIFIED } else { ADDED }, 0.9, 3.5)) }
+        let _ = v.paint_rect(card(l, 20.0, 40.0, 280.0, 1.0, BORDER, 1.0, 0.0))
+        let _ = v.paint_rect(card(l, 98.0, 41.0, 1.0, 128.0, BORDER, 1.0, 0.0))
+        for i in 0..5u64 {
+            let y = 54.0 + i.to_f32() * 21.0
+            let _ = v.paint_rect(card(l, 32.0, y, 9.0, 9.0, if i == 1 { ACCENT } else { MUTED }, if i == 1 { 1.0 } else { 0.5 }, 2.5))
+            let _ = v.paint_rect(card(l, 46.0, y + 2.0, if i % 2 == 0 { 40.0 } else { 30.0 }, 5.0, MUTED, 0.45, 2.5))
+        }
+        for i in 0..6u64 {
+            let y = 52.0 + i.to_f32() * 18.0
+            let old = i == 2
+            let new = i == 2 || i == 3
+            let _ = v.paint_rect(card(l, 106.0, y - 3.0, 90.0, 14.0, DELETED, if old { 0.22 } else { 0.0 }, 3.0))
+            let _ = v.paint_rect(card(l, 201.0, y - 3.0, 92.0, 14.0, ADDED, if new { 0.22 } else { 0.0 }, 3.0))
+            let wide = 34.0 + (i * 29 % 46).to_f32()
+            if i != 3 { let _ = v.paint_rect(card(l, 112.0, y + 1.5, wide, 5.0, if old { DELETED } else { MUTED }, 0.6, 2.5)) }
+            let _ = v.paint_rect(card(l, 207.0, y + 1.5, wide + (if new { 9.0 } else { 0.0 }), 5.0, if new { ADDED } else { MUTED }, 0.6, 2.5))
+        }
+    }
+}
+
+priv fn card(l: bool, x: f32, y: f32, w: f32, h: f32, c: u32, alpha: f32, r: f32) -> ui.PaintRect { ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgba(l, c, alpha), radius: r } }
+
+// MARK: Commit
+
+priv fn commit_pane(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+    let .Some(c) = a.open_commit else {
+        if a.log_loading { v.col("empty", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => waiting(l, mut v, "", w) } }
+        else { blank(l, mut v, "clock.arrow.circlepath", "Select a commit", "", w, view) }
+        return
+    }
+    commit_head(a, c, l, mut v, w)
+    let left = std.f32.max(view - a.commit_head_h(), 40.0)
+    v.row("cbody", ui.Box { w: fixed(w), h: fixed(left) }) { mut v =>
+        commit_list(a, l, mut v, left)
+        let room = std.f32.max(w - FILES_W, 80.0)
+        v.col("cdiff", ui.Box { w: fixed(room), h: fixed(left) }) { mut v =>
+            v.row("head", ui.Box { w: fixed(room), h: fixed(TOP_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TOP_H - 1.0, room, 1.0), fill: rgb(l, BORDER) })
+                let path = a.diff_path()
+                let space = room - 20.0 - 90.0 - diff_tools_w(a)
+                let used = if path.is_empty() { 0.0 } else { diff_title(a, l, mut v, path, space) }
+                v.spacer("gap", .Fill, fixed(1.0))
+                let _ = toast(a, l, mut v, space - used)
+                if !path.is_empty() { open_buttons(a, mut v) }
+                diff_tools(a, l, mut v)
+            }
+            diff_body(a, l, mut v, room, std.f32.max(left - TOP_H, 40.0))
+        }
+    }
+}

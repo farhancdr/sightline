@@ -1,0 +1,74 @@
+/// The box that asks, and the one-line prompt.
+namespace sightline
+
+pub fn prompt_box(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let title = match a.prompt { .NewFile => "New file", .NewFolder => "New folder", .Rename => "Rename", .GoLine => "Go to line" }
+    let hint = match a.prompt { .GoLine => "120 or 120:5", .Rename => "Name", _ => "Path inside the repository, e.g. src/a.ts" }
+    v.col("shade", ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.45)) }), align: .Center, pad: ui.Insets { left: 0.0, top: 110.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(rgb(l, 0x161B22)), radius: 10.0, border_w: 1.0, border: .Some(rgb(l, BORDER)), pad: ui.Insets.all(14.0) })
+        v.col("card", ui.Box { w: fixed(460.0), gap: 10.0, style: card }) { mut v =>
+            v.text("t", title, text_style(l, mut v, 13.0, ui.FACE_SEMIBOLD, TEXT))
+            v.field("query", hint, a.query, ui.FieldSpec { h: fixed(32.0), style: field_style(l, mut v, a.query, 13.0) }) { move t => Msg.Query(move t) }
+            v.on_key(.Enter, ui.Mods {}, .Accept)
+            v.on_key(.Escape, ui.Mods {}, .Dismiss)
+        }
+    }
+}
+
+pub fn question(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let title = ""
+    let detail = ""
+    let yes = ""
+    let no = ""
+    match a.asking {
+        .None | .Root => return
+        .Discard(i) => {
+            let .Some(f) = a.file_at(i) else { return }
+            title = "Discard changes in ${base_name(f.path)}?"
+            detail = if f.area == .Untracked { "The file will be moved to the Trash." } else { "This can't be undone." }
+            yes = "Discard"
+        }
+        .DiscardAll => {
+            let n = match a.status() { .Some(s) => s.section(.Unstaged).len(), .None => 0 }
+            title = if n == 1 { "Discard the change in 1 file?" } else { "Discard the changes in $n files?" }
+            detail = "This can't be undone. New files are moved to the Trash."
+            yes = "Discard all"
+        }
+        .CloseMany(list) => {
+            let n: u64 = 0
+            for p in list { if a.is_dirty(p) { n += 1 } }
+            title = if n == 1 { "Save changes to 1 file?" } else { "Save changes to $n files?" }
+            detail = "Your edits are lost if you don't save."
+            yes = "Save all"
+            no = "Don't save"
+        }
+        .StageAndCommit(_) => {
+            let n = match a.status() { .Some(s) => s.files.len(), .None => 0 }
+            title = "There are no staged changes to commit."
+            detail = if n == 1 { "Stage the changed file and commit it?" } else { "Stage all $n changed files and commit them?" }
+            yes = "Stage all & commit"
+        }
+        .Trash(list) => {
+            title = if list.len() == 1 { "Move “${base_name(list[0])}” to the Trash?" } else { "Move ${list.len()} items to the Trash?" }
+            detail = "You can put them back from the Trash."
+            yes = "Move to Trash"
+        }
+        .Close(p) => { title = "Save changes to ${base_name(p)}?"; detail = "Your edits are lost if you don't save."; yes = "Save"; no = "Don't save" }
+        .Quit => { let n = a.unsaved(); title = if n == 1 { "Quit with 1 unsaved file?" } else { "Quit with $n unsaved files?" }; detail = "Their edits will be lost."; yes = "Go back"; no = "Quit anyway" }
+        .CloseWindow => { let n = a.unsaved(); title = if n == 1 { "Close the window with 1 unsaved file?" } else { "Close the window with $n unsaved files?" }; detail = "Their edits will be lost."; yes = "Go back"; no = "Close anyway" }
+    }
+    v.col("shade", ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.45)) }), align: .Center, pad: ui.Insets { left: 0.0, top: 110.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let card = v.style(ui.Style { bg: .Some(rgb(l, 0x161B22)), radius: 10.0, border_w: 1.0, border: .Some(rgb(l, BORDER)), pad: ui.Insets.all(18.0) })
+        v.col("card", ui.Box { w: fixed(440.0), gap: 12.0, style: card }) { mut v =>
+            v.text_box("t", title, .Fill, .Hug, text_style(l, mut v, 14.0, ui.FACE_SEMIBOLD, TEXT))
+            v.text_box("m", detail, .Fill, .Hug, text_style(l, mut v, 12.0, ui.FACE_REGULAR, MUTED))
+            v.row("b", ui.Box { gap: 8.0 }) { mut v =>
+                chip(l, mut v, "yes", yes, true, .Confirm)
+                // This one gets the keyboard (Focus.Answer), so Return accepts it. Discarding always takes a click.
+                if a.asking is .StageAndCommit(_) { v.on_key(.Enter, ui.Mods {}, .Confirm) }
+                if !no.is_empty() { chip(l, mut v, "no", no, false, .Refuse) }
+                chip(l, mut v, "cancel", "Cancel", false, .Dismiss)
+            }
+        }
+    }
+}

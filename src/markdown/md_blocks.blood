@@ -1,0 +1,283 @@
+/// Markdown and its HTML, read into plain blocks. `md_layout` then places the text with real font widths and `md_view` paints it.
+/// Raw HTML is reduced to its text, links and images.
+namespace sightline
+
+pub struct MdPiece { pub text: str, pub bold: bool = false, pub italic: bool = false, pub strike: bool = false, pub code: bool = false, pub link: str = "", pub image: bool = false, pub hard: bool = false
+    /// For an image: where it is, and the width its HTML asks for (0: its own; below 0: percent of the page).
+    pub src: str = "", pub wide: f32 = 0.0 }
+
+pub enum MdKind { Text, Heading(u64), Code { lang: str }, Rule, Table { cols: u64, align: Vec<md.Align> } }
+
+pub struct MdBlock {
+    pub kind: MdKind = .Text
+    /// Text pieces; for a table one list per cell, header first.
+    pub cells: Vec<Vec<MdPiece>> = []
+    pub raw: str = ""
+    pub depth: u64 = 0
+    /// How deep in lists each quote around it starts.
+    pub quotes: Vec<u64> = []
+    pub marker: str = ""
+    /// 0: no checkbox. The source line (1-based) of a task otherwise.
+    pub task: u64 = 0
+    pub done: bool = false
+    pub tight: bool = false
+    /// The first item of a list.
+    pub fresh: bool = false
+    pub center: bool = false
+}
+
+priv struct Parse { blocks: Vec<MdBlock> = [], lists: Vec<bool> = [], quotes: Vec<u64> = [], marker: str = "", task: u64 = 0, done: bool = false, waiting: bool = false, fresh: bool = false }
+
+priv fn Parse.add(mut p: Parse, move b: MdBlock) {
+    b.depth = p.lists.len()
+    b.quotes = p.quotes.clone()
+    b.marker = std.mem.replace(mut p.marker, "")
+    b.task = std.mem.replace(mut p.task, 0)
+    b.done = p.done
+    b.fresh = std.mem.replace(mut p.fresh, false)
+    p.waiting = false
+    p.blocks.push(move b)
+}
+
+priv struct Look { bold: u64 = 0, italic: u64 = 0, strike: u64 = 0, link: str = "", image: bool = false, code: bool = false }
+priv fn Look.piece(k: Look, text: str) -> MdPiece { MdPiece { text: text.clone(), bold: k.bold > 0, italic: k.italic > 0, strike: k.strike > 0, code: k.code, link: k.link.clone(), image: k.image } }
+
+priv fn take(e: md.Inline, mut k: Look, mut out: Vec<MdPiece>) {
+    match e {
+        .Text { text } => { if k.image && !out.is_empty() { let n = out.len() - 1; out[n].text.push(text_of(text)) } else { out.push(k.piece(text_of(text))) } }
+        .Code { text } => { let p = k.piece(text_of(text)); p.code = true; out.push(p) }
+        .Html { text } => html_tag(text_of(text), mut k, mut out)
+        .Autolink { kind, text, safe } => {
+            let t = text_of(text)
+            let p = k.piece(t)
+            if safe { p.link = match kind { .Email => "mailto:$t", .Www => "http://$t", _ => t.clone() } }
+            out.push(p)
+        }
+        .Open { tag } => match tag { .Em => k.italic += 1, .Strong => k.bold += 1, .Del => k.strike += 1 }
+        .Close { tag } => match tag { .Em => k.italic -= 1, .Strong => k.bold -= 1, .Del => k.strike -= 1 }
+        .Link { dest, safe, .. } => k.link = if safe { text_of(dest) } else { "" }
+        .EndLink => k.link = ""
+        .Image { dest, safe, .. } => { k.image = true; let p = k.piece(""); if safe { p.src = text_of(dest) }; out.push(p) }
+        .EndImage => k.image = false
+        .Break { kind } => { let p = k.piece(" "); p.hard = kind == .Hard; out.push(p) }
+    }
+}
+
+/// The value of an attribute in a tag, "" without one.
+pub fn attribute(tag: str, name: str) -> str {
+    let low = std.text.ascii_lower_str(tag)
+    let at: u64 = 0
+    while at < low.len() {
+        let hit = std.text.find(low[at..low.len()].clone(), "$name=") ?? low.len()
+        if at + hit >= low.len() { return "" }
+        let from = at + hit + name.len() + 1
+        // `data-src=` is not `src=`.
+        if at + hit == 0 || !(low.byte(at + hit - 1) == ' ' || low.byte(at + hit - 1) == '\n' || low.byte(at + hit - 1) == '\t') { at = from; continue }
+        if from >= tag.len() { return "" }
+        let q = tag.byte(from)
+        let quoted = q == '"' || q == '\''
+        let start = if quoted { from + 1 } else { from }
+        let end = start
+        while end < tag.len() && (if quoted { tag.byte(end) != q } else { tag.byte(end) != ' ' && tag.byte(end) != '>' }) { end += 1 }
+        return plain(tag[start..end].clone())
+    }
+    ""
+}
+
+/// The entities people write by hand.
+priv fn plain(t: str) -> str {
+    if !t.contains("&") { return t.clone() }
+    t.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+priv const TAGS: str = " a abbr article aside b blockquote body br caption center code col colgroup dd del details div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark nav ol p picture pre q s samp section small source span strike strong sub summary sup table tbody td tfoot th thead tr tt u ul var video wbr "
+
+/// One HTML tag inside text. Tags HTML doesn't have, like `<gameId>`, are a writer's placeholders: they stay readable.
+priv fn html_tag(tag: str, mut k: Look, mut out: Vec<MdPiece>) {
+    if tag.starts_with("<!") || tag.starts_with("<?") { return }
+    let closing = tag.starts_with("</")
+    let from: u64 = if closing { 2 } else { 1 }
+    let end = from
+    while end < tag.len() && (is_word_byte(tag.byte(end)) || tag.byte(end) == '-') { end += 1 }
+    let name = std.text.ascii_lower_str(tag[from..end].clone())
+    if !TAGS.contains(" $name ") { out.push(k.piece(tag)); return }
+    match name {
+        "br" | "hr" => { let p = k.piece(""); p.hard = true; out.push(p) }
+        "b" | "strong" | "summary" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => { if !closing { k.bold += 1 } else if k.bold > 0 { k.bold -= 1 } }
+        "i" | "em" | "var" => { if !closing { k.italic += 1 } else if k.italic > 0 { k.italic -= 1 } }
+        "s" | "del" | "strike" => { if !closing { k.strike += 1 } else if k.strike > 0 { k.strike -= 1 } }
+        "code" | "kbd" | "samp" | "tt" => k.code = !closing
+        "a" => { let to = attribute(tag, "href"); k.link = if closing || std.text.ascii_lower_str(to).starts_with("javascript:") { "" } else { to } }
+        "img" => {
+            let p = k.piece(attribute(tag, "alt"))
+            p.image = true
+            p.src = attribute(tag, "src")
+            let w = attribute(tag, "width")
+            p.wide = number(w.replace("px", "").replace("%", "")).to_f32() * (if w.ends_with("%") { -1.0f32 } else { 1.0f32 })
+            out.push(p)
+        }
+        _ => {}
+    }
+    // Blocks start on a line of their own.
+    let block = match name { "p" | "div" | "li" | "tr" | "summary" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "table" | "ul" | "ol" | "dt" | "dd" | "details" => true, _ => false }
+    if block && !out.is_empty() && !out[out.len() - 1].hard { let p = MdPiece { text: "" }; p.hard = true; out.push(p) }
+}
+
+/// A block of raw HTML as pieces: its text, line breaks, links and images.
+pub fn html_pieces(s: str) -> Vec<MdPiece> {
+    let out: Vec<MdPiece> = []
+    let k = Look {}
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '<' {
+            let note = s[i..s.len()].starts_with("<!--")
+            let mark = if note { "-->" } else { ">" }
+            let rest = s[i..s.len()].clone()
+            let end = i + std.num.min((std.text.find(rest, mark) ?? rest.len()) + mark.len(), rest.len())
+            if !note { html_tag(s[i..end].clone(), mut k, mut out) }
+            i = end
+            continue
+        }
+        let end = i
+        while end < s.len() && s.byte(end) != '<' { end += 1 }
+        // White space of any length is one space, and none at the start of a line.
+        let words: Vec<u8> = []
+        for n in i..end { let c = s.byte(n); if c == ' ' || c == '\n' || c == '\t' || c == '\r' { if !words.is_empty() && words[words.len() - 1] != ' ' || words.is_empty() && !out.is_empty() && !out[out.len() - 1].hard { words.push(' ') } } else { words.push(c) } }
+        let t = plain(text_of(words))
+        if !t.is_empty() { out.push(k.piece(t)) }
+        i = end
+    }
+    while !out.is_empty() && (out[out.len() - 1].hard || (out[out.len() - 1].text.trim().is_empty() && !out[out.len() - 1].image)) { let _ = try out.pop() }
+    out
+}
+
+priv fn line_at(src: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, src.len()) { if src.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// Where the text starts after a YAML header (`---` … `---`), 0 without one.
+pub fn header_end(src: str) -> u64 {
+    if !src.starts_with("---\n") && !src.starts_with("---\r\n") { return 0 }
+    let at: u64 = (std.text.find(src, "\n") ?? 0) + 1
+    while at < src.len() {
+        let rest = src[at..src.len()].clone()
+        let n = std.text.find(rest, "\n") ?? rest.len()
+        let line = rest[0..n].trim_end().clone()
+        at = std.num.min(at + n + 1, src.len())
+        if line == "---" || line == "..." { return at }
+        // Not a header: two rules with prose between them.
+        if !line.is_empty() && !line.contains(":") && !line.starts_with(" ") && !line.starts_with("-") && !line.starts_with("#") { return 0 }
+    }
+    0
+}
+
+/// GitHub's `> [!NOTE]`: its name in bold on a line of its own.
+priv fn name_alert(mut b: MdBlock) {
+    if b.quotes.is_empty() || b.cells.is_empty() || b.cells[0].is_empty() { return }
+    let t = b.cells[0][0].text.clone()
+    for (mark, name) in [("[!NOTE]", "Note"), ("[!TIP]", "Tip"), ("[!IMPORTANT]", "Important"), ("[!WARNING]", "Warning"), ("[!CAUTION]", "Caution")] {
+        if !t.starts_with(mark) { continue }
+        let rest = t[mark.len()..t.len()].trim_start().clone()
+        let out: Vec<MdPiece> = [MdPiece { text: "$name", bold: true }, MdPiece { text: "", hard: true }]
+        if !rest.is_empty() { out.push(MdPiece { text: rest.clone() }) }
+        // The line break after the mark is the one just made.
+        for i in 1..b.cells[0].len() { if i == 1 && rest.is_empty() && b.cells[0][i].text.trim().is_empty() { continue }; out.push(b.cells[0][i].clone()) }
+        b.cells[0] = move out
+        return
+    }
+}
+
+pub fn md_blocks(whole: str) -> Vec<MdBlock> {
+    let p = Parse {}
+    let skip = header_end(whole)
+    let src = whole[skip..whole.len()].clone()
+    if skip > 0 {
+        let lines = whole[0..skip].trim_end().split("\n")
+        let inner = ""
+        for i in 1..lines.len() - 1 { inner.push(lines[i].trim_end()); inner.push("\n") }
+        if !inner.trim().is_empty() { p.add(MdBlock { kind: .Code { lang: "yaml" }, raw: inner }) }
+    }
+    md.parse_events(src, .Gfm) { batch, mut inlines =>
+        for i in 0..batch.events.len() {
+            match batch.events[i] {
+                .Quote { count } => { for _ in 0..count { p.quotes.push(p.lists.len()) } }
+                .EndQuote { count } => { for _ in 0..count { let _ = try p.quotes.pop() } }
+                .Item { kind, position, task } => {
+                    if p.waiting { p.add(MdBlock { cells: [[]], tight: true }) }
+                    if !(position is .Next { .. }) { p.lists.push(true); p.fresh = true }
+                    p.marker = match kind { .Bullet => "•", .Ordered { start } => "$start." }
+                    p.task = if task == .None { 0 } else { line_at(whole, skip + batch.sources[i].start) }
+                    p.done = task == .Checked
+                    p.waiting = true
+                }
+                .EndItem => if p.waiting { p.add(MdBlock { cells: [[]], tight: true }) }
+                .EndList { count, .. } => {
+                    if p.waiting { p.add(MdBlock { cells: [[]], tight: true }) }
+                    for _ in 0..count { let _ = try p.lists.pop() }
+                }
+                .Heading { level, text } => {
+                    let out: Vec<MdPiece> = []
+                    let k = Look {}
+                    inlines.parse(text.slice(batch.text)) { e => take(e, mut k, mut out) }
+                    p.add(MdBlock { kind: .Heading(level), cells: [out] })
+                }
+                .Para { text, .. } => {
+                    let out: Vec<MdPiece> = []
+                    let k = Look {}
+                    inlines.parse(text.slice(batch.text)) { e => take(e, mut k, mut out) }
+                    let b = MdBlock { cells: [out], tight: md.is_tight_para(batch.events, i) }
+                    b.quotes = p.quotes.clone()
+                    name_alert(mut b)
+                    p.add(b)
+                }
+                .Rule => p.add(MdBlock { kind: .Rule })
+                .Code { info, text } => {
+                    let name = text_of(info.slice(batch.text)).trim().clone()
+                    let words = name.split(" ")
+                    p.add(MdBlock { kind: .Code { lang: words[0].clone() }, raw: text_of(text.slice(batch.text)) })
+                }
+                .Raw { text } => {
+                    let raw = text_of(text.slice(batch.text))
+                    let pieces = html_pieces(raw)
+                    let low = std.text.ascii_lower_str(raw)
+                    let center = low.contains("<center") || attribute(low, "align") == "center"
+                    let title = low.trim()
+                    let kind: MdKind = if title.starts_with("<h1") { .Heading(1) } else if title.starts_with("<h2") { .Heading(2) } else if title.starts_with("<h3") { .Heading(3) } else { .Text }
+                    if !pieces.is_empty() { p.add(MdBlock { kind, cells: [pieces], center }) }
+                }
+                .Table { text, layout } => {
+                    let t = text.slice(batch.text)
+                    let cols = layout.end - layout.start
+                    let cells: Vec<Vec<MdPiece>> = []
+                    let align: Vec<md.Align> = []
+                    for c in layout.start..layout.end {
+                        align.push(batch.columns[c].align)
+                        let out: Vec<MdPiece> = []
+                        let k = Look { bold: 1 }
+                        inlines.parse_cell(batch.columns[c].cell.slice(t)) { e => take(e, mut k, mut out) }
+                        cells.push(out)
+                    }
+                    let at = layout.body
+                    let spans: Vec<md.Span> = []
+                    while at < t.len() {
+                        let nl = std.bytes.find_byte(t, at, t.len(), '\n')
+                        let row = t[at..nl]
+                        spans.clear()
+                        md.split_table_row(row, mut spans)
+                        for c in 0..cols {
+                            let out: Vec<MdPiece> = []
+                            let k = Look {}
+                            if c < spans.len() { inlines.parse_cell(spans[c].slice(row)) { e => take(e, mut k, mut out) } }
+                            cells.push(out)
+                        }
+                        at = nl + 1
+                    }
+                    p.add(MdBlock { kind: .Table { cols, align }, cells })
+                }
+            }
+        }
+    }
+    p.blocks
+}

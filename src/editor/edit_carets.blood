@@ -1,0 +1,133 @@
+/// Several carets, and finding and replacing in one file.
+namespace sightline
+
+// MARK: Several carets
+
+/// Every non-overlapping, case-sensitive occurrence.
+pub fn Edit.occurrences(e: Edit, needle: [u8], whole: bool) -> Vec<Sel> {
+    let out: Vec<Sel> = []
+    let n = e.text.len()
+    if needle.len() == 0 { return out }
+    let at: u64 = 0
+    while at < n {
+        let p = std.bytes.find(e.text, at, n, needle)
+        if p >= n { break }
+        let q = p + needle.len()
+        let ok = !whole || ((p == 0 || !is_word_byte(e.text[p - 1])) && (q >= n || !is_word_byte(e.text[q])))
+        if ok { out.push(Sel { anchor: p, caret: q }) }
+        at = if ok { q } else { p + 1 }
+    }
+    out
+}
+
+priv fn Edit.holds(e: Edit, s: Sel) -> bool {
+    for t in e.sels { if t.lo() == s.lo() { return true } }
+    false
+}
+
+/// ⌘D: selects the word at the caret, then adds the next occurrence as another selection.
+pub fn Edit.add_next(mut e: Edit) {
+    let m = e.main()
+    if m.is_empty() {
+        if e.word_at(m.caret) is .Some(w) { e.select(w); e.whole_word = true }
+        return
+    }
+    let all = e.occurrences(e.slice(m.lo(), m.hi()), e.whole_word)
+    let pick: Option<Sel> = .None
+    for s in all { if s.lo() >= m.hi() && !e.holds(s) { pick = .Some(s); break } }
+    if pick is .None { for s in all { if !e.holds(s) { pick = .Some(s); break } } }
+    if pick is .Some(s) {
+        let list = e.sels.clone()
+        list.push(s)
+        e.set_sels(list, s)
+    }
+}
+
+/// ⇧⌘L: a selection on every occurrence.
+pub fn Edit.select_all_occurrences(mut e: Edit) {
+    let m = e.main()
+    let whole = e.whole_word || m.is_empty()
+    if m.is_empty() { match e.word_at(m.caret) { .Some(w) => m = w, .None => return } }
+    let all = e.occurrences(e.slice(m.lo(), m.hi()), whole)
+    e.set_sels(all, m)
+}
+
+/// ⌥⌘↑ / ⌥⌘↓: a caret above the topmost or below the bottommost one, in the same column.
+pub fn Edit.add_vertical(mut e: Edit, down: bool) {
+    let edge = if down { e.sels[e.sels.len() - 1] } else { e.sels[0] }
+    let line = e.line_of(edge.caret)
+    if (down && line + 1 >= e.lines.len()) || (!down && line == 0) { return }
+    let goal = if edge.goal == NO_GOAL { e.column(edge.caret) } else { edge.goal }
+    let p = e.at_column(if down { line + 1 } else { line - 1 }, goal)
+    let s = Sel { anchor: p, caret: p, goal }
+    let list = e.sels.clone()
+    list.push(s)
+    e.set_sels(list, s)
+}
+
+/// ⌥-click: adds a caret, or removes the one that is already there.
+pub fn Edit.toggle_caret(mut e: Edit, p: u64) {
+    let list: Vec<Sel> = [s for s in e.sels if !(s.is_empty() && s.caret == p)]
+    if list.len() == e.sels.len() { list.push(Sel.at(p)); e.set_sels(list, Sel.at(p)) }
+    else if !list.is_empty() { e.set_sels(list, list[list.len() - 1]) }
+}
+
+/// ⌥-drag: one selection per line between two corners.
+pub fn Edit.select_box(mut e: Edit, from_line: u64, from_col: u64, to_line: u64, to_col: u64) {
+    let list: Vec<Sel> = []
+    for l in std.num.min(from_line, to_line)..=std.num.max(from_line, to_line) {
+        list.push(Sel { anchor: e.at_column(l, from_col), caret: e.at_column(l, to_col) })
+    }
+    e.set_sels(list, list[if to_line >= from_line { list.len() - 1 } else { 0 }])
+}
+
+// MARK: Find
+
+/// Case-insensitive (ASCII) unless `case`.
+pub fn Edit.find_all(e: Edit, query: str, case: bool) -> Vec<Sel> {
+    if query.is_empty() { return [] }
+    if case { return e.occurrences(query, false) }
+    let low: Vec<u8> = Vec.with_capacity(e.text.len())
+    for c in e.text { low.push(std.text.ascii_lower(c)) }
+    let q = std.text.ascii_lower_str(query)
+    let out: Vec<Sel> = []
+    let at: u64 = 0
+    while at < low.len() {
+        let p = std.bytes.find(low, at, low.len(), q)
+        if p >= low.len() { break }
+        out.push(Sel { anchor: p, caret: p + q.len() })
+        at = p + q.len()
+    }
+    out
+}
+
+/// Selects the next or previous match around the selection, wrapping. Answers its 1-based number.
+pub fn Edit.find_step(mut e: Edit, all: Vec<Sel>, forward: bool) -> u64 {
+    if all.is_empty() { return 0 }
+    let m = e.main()
+    let pick = if forward { 0 } else { all.len() - 1 }
+    if forward { for i in 0..all.len() { if all[i].lo() >= m.hi() && !(m.is_empty() && all[i].lo() < m.hi()) { pick = i; break } } }
+    else { for i in 0..all.len() { if all[i].hi() <= m.lo() { pick = i } } }
+    e.select(all[pick])
+    pick + 1
+}
+
+/// Replaces every match as one undo step.
+pub fn Edit.replace_all(mut e: Edit, all: Vec<Sel>, with: str) {
+    if all.is_empty() { return }
+    let main = e.main()
+    let t: Vec<u8> = []
+    t.push_str(with)
+    e.sels = all.clone()
+    e.primary = 0
+    e.replace_each(false) { s, _i => Rep { at: s.lo(), len: s.hi() - s.lo(), text: t.clone() } }
+    e.select(Sel.at(main.lo()))
+}
+
+/// Moves to a 1-based line and column (characters) and selects `len` bytes.
+pub fn Edit.go_to(mut e: Edit, line: u64, col: u64, len: u64) {
+    let l = std.num.min(if line == 0 { 0 } else { line - 1 }, e.lines.len() - 1)
+    let p = std.num.min(e.lines[l] + (if col == 0 { 0 } else { col - 1 }), e.line_end(l))
+    while p > e.lines[l] && p < e.text.len() && e.text[p] & 0xC0 == 0x80 { p -= 1 }
+    e.select(Sel { anchor: p, caret: std.num.min(p + len, e.text.len()) })
+}

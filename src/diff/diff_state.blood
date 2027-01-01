@@ -1,0 +1,167 @@
+/// The open diff: loading it, its size, and picking text or lines in it.
+namespace sightline
+
+pub fn App.row_count(a: App) -> u64 {
+    if a.set.inline || a.doc.one_sided() { a.doc.inline.len() } else { a.doc.rows.len() }
+}
+
+/// Added, deleted and plain files have one side: show it full width.
+pub fn App.shows_inline(a: App) -> bool { a.set.inline || a.doc.one_sided() }
+
+pub fn App.content_height(a: App) -> f32 { a.row_count().to_f32() * ROW + DIFF_INSET * 2.0 }
+
+pub fn App.ask_doc(mut a: App, title: str, reveal: bool) -> u64 {
+    a.ticket += 1
+    a.loading = true
+    a.reveal = a.reveal || reveal
+    if a.doc_title != title || reveal { a.dpick = DiffPick {}; a.pick_from = 0; a.pick_to = 0 }
+    a.doc_title = title.clone()
+    a.closed = false
+    a.ticket
+}
+
+pub fn App.clear_doc(mut a: App) {
+    a.ticket += 1
+    a.doc = DiffDoc {}
+    a.colors = Colors {}
+    a.doc_title = ""
+    a.loading = false
+    a.dpick = DiffPick {}
+}
+
+pub fn App.load_diff(mut a: App, reveal: bool) {
+    let .Some(i) = a.selected_file() else { a.clear_doc(); return }
+    let .Some(s) = a.status() else { return }
+    let file = s.files[i].clone()
+    let ticket = a.ask_doc(file.path, reveal)
+    a.send(.Diff { ticket, path: a.repo_path(), file, full: a.full_diff })
+}
+
+/// Text picked in a diff. `side`: 1 old, 2 new, 3 inline; 0 nothing. `line` is a row of the diff.
+@derive(Copy)
+pub struct DiffPick { pub side: u8 = 0, pub from: Loc2 = Loc2 {}, pub to: Loc2 = Loc2 {} }
+
+pub enum DiffCmd {
+    Down { side: u8, row: u64, col: u64, clicks: u64, extend: bool }
+    Drag { row: u64, col: u64 }
+    Up
+    Copy
+    /// The copy button beside a line number.
+    CopyLine { side: u8, row: u64 }
+    Dividing(bool)
+    /// The pointer is over the line between old and new.
+    OnDivider(bool)
+    Divide(f32)
+}
+
+pub fn App.cell_at(a: App, side: u8, row: u64) -> Cell {
+    if row >= a.row_count() { return Cell {} }
+    if side == 3 { a.doc.inline[row].cell } else if side == 1 { a.doc.rows[row].left } else { a.doc.rows[row].right }
+}
+
+/// The first and last place of the picked text, in order.
+pub fn DiffPick.ends(p: DiffPick) -> (Loc2, Loc2) {
+    let back = p.to.line < p.from.line || (p.to.line == p.from.line && p.to.col < p.from.col)
+    if back { (p.to, p.from) } else { (p.from, p.to) }
+}
+
+pub fn DiffPick.is_empty(p: DiffPick) -> bool { p.side == 0 || p.from == p.to }
+
+/// Bytes between two display columns of a line; tabs are 4 wide.
+pub fn cut_columns(t: [u8], from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    let col: u64 = 0
+    for c in t {
+        if c & 0xC0 == 0x80 { if !out.is_empty() && col > from && col <= to { out.push(c) }; continue }
+        if col >= from && col < to { out.push(c) }
+        col += if c == '\t' { 4 } else { 1 }
+    }
+    text_of(out)
+}
+
+pub fn App.picked_text(a: App) -> str {
+    if a.dpick.is_empty() { return "" }
+    let (lo, hi) = a.dpick.ends()
+    let out = ""
+    let first = true
+    for row in lo.line..=hi.line {
+        let c = a.cell_at(a.dpick.side, row)
+        if c.kind == .Filler || c.kind == .Separator { continue }
+        if !first { out.push("\n") }
+        first = false
+        let t = a.doc.cell_text(c)
+        out.push(cut_columns(t, if row == lo.line { lo.col } else { 0 }, if row == hi.line { hi.col } else { 1_000_000 }))
+    }
+    out
+}
+
+/// The file line numbers of the picked rows, for ⇧⌘C and "Open in".
+priv fn App.pick_numbers(mut a: App) {
+    let (lo, hi) = a.dpick.ends()
+    a.pick_from = 0
+    a.pick_to = 0
+    for row in lo.line..=std.num.min(hi.line, std.num.max(a.row_count(), 1) - 1) {
+        // A pick that ends at the start of a row leaves that row out.
+        if row == hi.line && hi.line > lo.line && hi.col == 0 { break }
+        let c = a.cell_at(a.dpick.side, row)
+        if c.number == 0 || c.kind == .Separator || c.kind == .Filler { continue }
+        if a.pick_from == 0 { a.pick_from = c.number }
+        a.pick_to = c.number
+    }
+}
+
+pub fn App.diff_cmd(mut a: App, c: DiffCmd) {
+    match c {
+        .Down { side, row, col, clicks, extend } => {
+            a.dpress = true
+            a.focus = .Diff
+            a.focused = .Diff
+            if row >= a.row_count() { return }
+            let at = Loc2 { line: row, col }
+            if extend && a.dpick.side == side { a.dpick.to = at }
+            else if clicks >= 3 { a.dpick = DiffPick { side, from: Loc2 { line: row, col: 0 }, to: Loc2 { line: row, col: column_at(a.doc.cell_text(a.cell_at(side, row)), 0, a.cell_at(side, row).len, 0) } } }
+            else if clicks == 2 {
+                let e = Edit.open("", a.doc.cell_text(a.cell_at(side, row)))
+                a.dpick = match e.word_at(e.at_column(0, col)) {
+                    .Some(w) => DiffPick { side, from: Loc2 { line: row, col: e.column(w.lo()) }, to: Loc2 { line: row, col: e.column(w.hi()) } }
+                    .None => DiffPick { side, from: at, to: at }
+                }
+            } else { a.dpick = DiffPick { side, from: at, to: at } }
+            a.pick_numbers()
+        }
+        .Drag { row, col } => if a.dpress && a.row_count() > 0 {
+            a.dpick.to = Loc2 { line: std.num.min(row, a.row_count() - 1), col }
+            // Near an edge the text scrolls along.
+            let y = DIFF_INSET + row.to_f32() * ROW - a.scroll_y
+            if y > a.diff_view - ROW { a.scroll_y = clamp_scroll(a.scroll_y + ROW, a.content_height(), a.diff_view) } else if y < ROW { a.scroll_y = clamp_scroll(a.scroll_y - ROW, a.content_height(), a.diff_view) }
+            a.pick_numbers()
+        }
+        .Up => a.dpress = false
+        .Copy => { let t = a.picked_text(); if !t.is_empty() { a.clip = .Some(move t) } }
+        .CopyLine { side, row } => {
+            let (lo, hi) = a.dpick.ends()
+            if side != a.dpick.side || lo.line == hi.line || row < lo.line || row > hi.line {
+                let n = a.cell_at(side, row).number
+                if n == 0 { return }
+                a.pick_from = n
+                a.pick_to = n
+                a.dpick = DiffPick { side, from: Loc2 { line: row, col: 0 }, to: Loc2 { line: row, col: 0 } }
+            }
+            a.copy_reference()
+            a.copied = .Line { side, row }
+        }
+        .Dividing(on) => { if a.dividing && !on { a.set_dirty = true }; a.dividing = on }
+        .OnDivider(on) => a.on_divider = on
+        .Divide(to) => { a.set.split = std.f32.max(std.f32.min(to, 0.85), 0.15); a.set_dirty = !a.dividing }
+    }
+}
+
+/// The file a diff on screen is about, repo-relative.
+pub fn App.diff_path(a: App) -> str {
+    if !a.sel_path.is_empty() { return a.sel_path.clone() }
+    match a.commit_file { .Some(i) => if i < a.commit_files.len() { a.commit_files[i].path.clone() } else { "" }, .None => "" }
+}
+
+pub fn App.is_picked(a: App, line: u64) -> bool {
+    line > 0 && a.pick_from > 0 && line >= std.num.min(a.pick_from, a.pick_to) && line <= std.num.max(a.pick_from, a.pick_to)
+}

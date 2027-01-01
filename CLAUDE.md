@@ -25,39 +25,47 @@ Needs `~/.blood/bin` on PATH; run `blood` itself inside `src/`. Blood's own rule
 ## Layout
 
 ```
-src/                 the package (one flat namespace: names, test helpers included, must be unique)
-  main.blood         window loop, --shot/--ready options;  worker.blood  background jobs
-  state.blood files.blood pane.blood           the App value and what changes it
-  view.blood *_view.blood parts.blood          drawing;  menus.blood  menus, toolbar and shortcuts
-  git.blood status.blood log.blood diff_doc.blood scan.blood search.blood file_index.blood
-  edit.blood vim.blood highlight.blood markdown.blood term.blood note.blood
-  mac_ui.m           title bar, menu bar, toolbar, Mermaid web view, picture decoding (C symbols are listed in package.blood)
-  *_tests.blood
+src/                 the package: folders only sort the files, everything is one namespace (`sightline`), so names, test
+                     helpers included, must be unique. Tests sit next to what they test, as `*_tests.blood`.
+  main.blood         reads the options and settings, starts the loop;  package.blood  dependencies, C symbols
+  app/               the App value (one window's state) and what changes it: app, messages (Msg/Job/Done), update, receive,
+                     then a file a topic: repos changes review history picker folders questions panels open_files tabs navigation tree blame settings
+  window/            desk (all windows), loop, tend (between two frames), menus, options (--shot …), mac_ui (the C side's signatures)
+  views/             drawing: view (the whole window), theme, rows, parts, code_text and a *_view a panel
+  git/ diff/ search/ editor/ markdown/ terminal/   one feature each, without drawing (but the terminal and the Markdown page)
+  work/              worker (runs Jobs), wake (answer queue, folder watcher)
+  native/mac_ui.m    title bar, menu bar, toolbar, Mermaid web view, picture decoding
+  bench/             the Blood half of swift/bench
 Resources/           Info.plist (version floor), icons, DMG background, Vendor/mermaid.min.js
 .github/workflows/release.yml   push to main (app paths) → test, DMG, next patch release; pins the Blood version + checksum
 ```
 
 ## Rules and gotchas
 
-- One `App` value: `state.blood` / `files.blood` change it from `Msg`s, `view.blood` / `code_view.blood` draw it, `worker.blood`
+- One `App` value a window: `app/` changes it from `Msg`s, `views/` draws it, `work/worker.blood`
   does git and disk work and answers with `Done`. Answers can be late: check they still match what is on screen.
 - Don't leave repeating timers armed. One 700 ms timer kept idle memory at 185 MB instead of 67 (every tick redraws).
 - Jobs queue in `App.outbox`; `flush` sends them. Queue work outside the message handler and you must `flush` too, or it
   waits for the next message (up to the 30 s refresh). `make smoke` catches this at launch; unit tests don't.
+- Several windows, one process: `Desk` holds a `Win` (with its `App`) each. Messages, jobs and answers carry the window's number
+  (`WinMsg`, `Task`, `Reply`; 0 is all of them). `.Quit` and `.NewWindow` are done by `Desk`, the rest by the window's `App`.
+  Theme, vim, blame, editor and review marks are shared (`Settings.adopt`); folder, panels and widths are each window's own.
+- A `priv fn Type.method` is private to its *file* (a plain `priv fn` is not): make it `pub` when another file needs it.
 - The menu bar, toolbar and right-click menus are one table in `menus.blood` (`shortcuts` reads its keys from it too);
-  `mac_ui.m` draws them and queues what was clicked. Add an item there, not in Objective-C. ⌘ shortcuts reach the menu first.
+  `mac_ui.m` draws them and queues what was clicked. Add an item there, not in Objective-C. ⌘ shortcuts reach the menu first:
+  ⌘⏎ in the ⌃R list arrives as `.Commit`. ⌃R itself is only in `shortcuts`, so that the shell and Vim keep theirs.
 - Blood's windows hide the title bar under the content: buttons cover it and double-click does nothing. `mac_ui.m` restores
   the normal one, and removes Blood's own "Close" item (its ⌘W closed the window instead of a tab). `--shot` pictures show only the content, never the title bar: check window changes in the real window.
 - While a question (`overlay == .Ask`) is open, keys reach only its own buttons: give one the keyboard with `Focus.Answer`.
 - Column widths live in `Settings` (`side_w`, `panel_w`), each with a `GRIP` wide edge after it; `SIDE_W`/`PANEL_W` are only the defaults.
 - Drawing: `v.paint_rect`/`paint_text` come before a node's children, a node takes one `on_input`, and `v.stack` lays children over
   each other. An overlay needs its own `Focus` (as `Zoom`): what was focused below it otherwise keeps getting the keys, esc too.
-- Markdown pictures: `sort_pictures` asks for what the page needs, a worker decodes (`Pictures` in `mac_ui.m`), `main.blood` uploads,
+- Markdown pictures: `sort_pictures` asks for what the page needs, a worker decodes (`Pictures` in `mac_ui.m`), `window/tend.blood` uploads,
   then the page is laid out again. Mermaid runs in a hidden `WKWebView` (no network, no page scripts): start a script only once the page
   has loaded, and give it back its 1200 pt width first (Gantt fills it). Never draw a bitmap into a `CGContext` there: CoreGraphics
   keeps a converted copy (100 MB a page); `vImage` doesn't. `forget` hands buffer pages back before they are freed.
 - `Fs.write` creates new files owner-only (0600); use `make_file`.
-- `--shot out.png` plus `--repo --select --open --panel --theme --term --hover row:0 --picker files|branches|picture --scroll …` puts the window in a given state for a picture.
+- `--shot out.png` plus `--repo --select --open --panel --theme --term --hover row:0 --picker files|branches|folders|picture --scroll …` puts the window in a given state for a picture.
   Without `--shot`, `--repo`/`--open` work in the normal window; `--glide` scrolls it by itself for `swift/bench/load.sh`. A pass through
   the window loop is not a drawn frame: count frames with `MacUi.shown`.
 - Git is always the `git` CLI. Pull is `--ff-only` and push never forces; surface git's error.

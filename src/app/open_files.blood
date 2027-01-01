@@ -1,0 +1,107 @@
+/// Open files and their tabs: opening, saving, reloading and closing.
+namespace sightline
+
+pub fn App.edit_ix(a: App, path: str) -> Option<u64> {
+    if path.is_empty() { return .None }
+    for i in 0..a.edits.len() { if a.edits[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// The file being edited; none while its tab shows the diff.
+pub fn App.active_ix(a: App) -> Option<u64> { if a.tab_diff { .None } else { a.edit_ix(a.tabs.active) } }
+
+pub fn App.is_dirty(a: App, path: str) -> bool { match a.edit_ix(path) { .Some(i) => a.edits[i].dirty, .None => false } }
+
+/// Opens a file, or shows its tab. `line` 0 leaves the caret alone.
+pub fn App.open_at(mut a: App, at: Loc, preview: bool, record: bool = true) {
+    if record { a.remember() }
+    if a.repo_of(at.path) is .Some(r) { a.select_repo(r) }
+    let dropped = a.tabs.open(at.path, preview, a.is_dirty(a.tabs.preview))
+    if !dropped.is_empty() { a.drop_edit(dropped) }
+    a.pending = at.clone()
+    a.show_tab()
+    a.focus = .Editor
+    a.reveal_in_tree(at.path)
+}
+
+pub fn App.drop_edit(mut a: App, path: str) { if a.edit_ix(path) is .Some(i) { let _ = try a.edits.remove(i) } }
+
+/// Loads the active tab if needed, and goes to the place it was opened for.
+pub fn App.show_tab(mut a: App) {
+    if a.tabs.active.is_empty() { a.load_diff(true); return }
+    let path = a.tabs.active.clone()
+    if !a.sel_path.is_empty() && !a.tab_diff { a.kept_path = a.sel_path.clone(); a.kept_area = a.sel_area }
+    a.tab_diff = false
+    a.dpick = DiffPick {}
+    if a.repo.is_some() { let _ = a.last_tabs.insert(a.repo_path(), path.clone()) }
+    a.note_recent(path)
+    a.sel_path = ""
+    a.vim.reset_for_tab()
+    a.finder.at = 0
+    a.pick_from = 0
+    if a.edit_ix(path) is .Some(i) {
+        a.go_pending(i)
+        a.send(.ReadRaw { path })
+    } else { a.send(.ReadRaw { path }) }
+}
+
+priv fn App.go_pending(mut a: App, i: u64) {
+    if a.pending.path != a.edits[i].path || a.pending.line == 0 { return }
+    a.edits[i].go_to(a.pending.line, a.pending.col, a.pending.len)
+    a.pending = Loc { path: "" }
+    a.center(i)
+}
+
+pub fn App.got_raw(mut a: App, path: str, raw: Vec<u8>, ok: bool) {
+    if a.edit_ix(path) is .Some(i) {
+        if !ok { return }
+        if a.edits[i].reload(raw) { a.blame_due = true }
+        return
+    }
+    if a.tabs.index_of(path) is .None { return }
+    let e = Edit.open(path, raw)
+    if !ok { e.message = "This file can't be read."; e.read_only = true }
+    a.edits.push(move e)
+    a.blame_due = true
+    let i = a.edits.len() - 1
+    a.go_pending(i)
+}
+
+pub fn App.save(mut a: App) {
+    if a.edit_ix(a.tabs.active) is .Some(i) { a.save_ix(i, false) }
+}
+
+pub fn App.save_ix(mut a: App, i: u64, close: bool) {
+    if a.edits[i].read_only { return }
+    a.send(.Save { path: a.edits[i].path.clone(), text: a.edits[i].text.clone(), close })
+}
+
+pub fn App.activate(mut a: App, path: str) {
+    if a.repo_of(path) is .Some(r) { a.select_repo(r) }
+    a.tabs.active = path.clone()
+    a.show_tab()
+    a.focus = .Editor
+}
+
+/// Closes several tabs, asking once when some have unsaved edits.
+pub fn App.close_tabs(mut a: App, move paths: Vec<str>) {
+    let dirty = false
+    for p in paths { if a.is_dirty(p) { dirty = true } }
+    if dirty { a.ask(.CloseMany(move paths)); return }
+    for p in paths { a.close_tab(p, true) }
+}
+
+/// ✕ stays in the repo; ⌘W then moves on to other repos' tabs, so repeating it empties the bar.
+pub fn App.close_tab(mut a: App, path: str, stay: bool) {
+    let was_active = a.tabs.active == path
+    a.tabs.close(path, "${a.repo_path()}/")
+    a.drop_edit(path)
+    if !was_active { return }
+    if a.tabs.active.is_empty() && !stay && !a.tabs.paths.is_empty() {
+        a.activate(a.tabs.paths[a.tabs.paths.len() - 1].clone())
+        return
+    }
+    if !a.tabs.active.is_empty() { a.show_tab(); return }
+    a.tab_diff = false
+    match a.panel { .Changes => a.show_change(), .History => a.show_panel(.History), _ => a.clear_doc() }
+}

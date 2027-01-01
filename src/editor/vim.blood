@@ -1,0 +1,281 @@
+/// Vim mode over `Edit` (port of `VimEngine`): modes, counts, operators with motions and text objects, one
+/// register, dot-repeat, search and a few `:` commands. ⌘ keys never reach it.
+namespace sightline
+
+@derive(Eq)
+pub enum VimKey { Char(str), Ctrl(str), Esc, Enter, Back, Tab, Typed(str) }
+
+@derive(Copy, Eq)
+pub enum VimMode { Normal, Insert, Visual, Lines }
+
+/// What the app has to do after a key.
+@derive(Eq)
+pub enum VimAct { Save, Close, SaveClose, Back, Forward, Word(str), Top, Center, Bottom }
+
+@derive(Copy, Eq)
+priv enum Kind { Exclusive, Inclusive, Linewise }
+
+@derive(Copy)
+priv struct Hop { to: u64, kind: Kind }
+
+pub struct Vim {
+    pub mode: VimMode = .Normal
+    /// The `:`, `/` or `?` line being typed; empty when there is none.
+    pub command: str = ""
+    pub acts: Vec<VimAct> = []
+    /// Lines on screen, for ⌃d ⌃u ⌃f ⌃b.
+    pub page: u64 = 20
+    pub cursor: u64 = 0
+    priv anchor: u64 = 0
+    priv count: str = ""
+    priv op_count: str = ""
+    priv op: str = ""
+    priv prefix: str = ""
+    priv goal: u64 = std.u64.MAX
+    priv reg: Vec<u8> = []
+    priv reg_lines: bool = false
+    priv find_kind: str = ""
+    priv find_char: str = ""
+    priv search: str = ""
+    priv search_word: bool = false
+    priv search_fwd: bool = true
+    priv keys: Vec<VimKey> = []
+    priv last: Vec<VimKey> = []
+    priv recording: bool = false
+    priv typed_from: u64 = 0
+    priv replaying: bool = false
+}
+
+pub fn Vim.status(v: Vim) -> str {
+    if !v.command.is_empty() { return v.command.clone() }
+    let label = match v.mode { .Normal => "NORMAL", .Insert => "INSERT", .Visual => "VISUAL", .Lines => "V-LINE" }
+    let pending = "${v.count}${v.op}${v.op_count}${v.prefix}"
+    if pending.is_empty() { label } else { "$label  $pending" }
+}
+
+pub fn Vim.is_visual(v: Vim) -> bool { v.mode == .Visual || v.mode == .Lines }
+
+/// Another file: no pending command, no Visual mode; the register and the last change stay.
+pub fn Vim.reset_for_tab(mut v: Vim) { v.reset(); v.mode = .Normal; v.command = ""; v.recording = false }
+
+// MARK: Positions
+
+priv fn at_byte(e: Edit, p: u64) -> u8 { if p < e.text.len() { e.text[p] } else { 10 } }
+priv fn ls(e: Edit, p: u64) -> u64 { e.lines[e.line_of(p)] }
+priv fn le(e: Edit, p: u64) -> u64 { e.line_end(e.line_of(p)) }
+priv fn first_of(e: Edit, p: u64) -> u64 { e.first_text(e.line_of(p)) }
+
+/// Last character of the line, or its start when the line is empty: where the Normal cursor may sit.
+priv fn last_char(e: Edit, p: u64) -> u64 { let a = ls(e, p); let b = le(e, p); if b > a { e.prev(b) } else { a } }
+
+priv fn down_line(e: Edit, p: u64) -> u64 { let l = e.line_of(p); if l + 1 < e.lines.len() { e.lines[l + 1] } else { e.lines[l] } }
+priv fn up_line(e: Edit, p: u64) -> u64 { let l = e.line_of(p); if l > 0 { e.lines[l - 1] } else { 0 } }
+priv fn blank_line(e: Edit, p: u64) -> bool { ls(e, p) == le(e, p) }
+
+/// 0 blank, 1 word, 2 punctuation, 3 line break. With `big`, any non-blank is a word.
+priv fn class_of(e: Edit, p: u64, big: bool) -> u64 {
+    let c = at_byte(e, p)
+    if c == ' ' || c == '\t' { 0 } else if c == '\n' || c == '\r' { 3 } else if big || is_word_byte(c) { 1 } else { 2 }
+}
+
+pub fn Vim.at(v: Vim, e: Edit) -> u64 { if v.is_visual() { v.cursor } else { e.main().caret } }
+
+pub fn Vim.go(mut v: Vim, mut e: Edit, p: u64, keep: bool = false) {
+    if !keep { v.goal = std.u64.MAX }
+    if v.is_visual() {
+        v.cursor = std.num.min(p, if e.len() > 0 { e.prev(e.len()) } else { 0 })
+        v.show(mut e)
+    } else if v.mode == .Insert { e.select(Sel.at(p)) }
+    else { e.select(Sel.at(std.num.min(std.num.min(p, e.len()), last_char(e, std.num.min(p, e.len()))))) }
+}
+
+/// Paints the Visual range as the editor's selection.
+pub fn Vim.show(mut v: Vim, mut e: Edit) {
+    let (lo, hi, lines) = v.range(e)
+    e.select(Sel { anchor: lo, caret: if lines { std.num.min(e.len(), hi + 1) } else { hi } })
+}
+
+pub fn Vim.range(v: Vim, e: Edit) -> (u64, u64, bool) {
+    let lo = std.num.min(v.anchor, v.cursor)
+    let hi = std.num.max(v.anchor, v.cursor)
+    if v.mode == .Lines { (ls(e, lo), le(e, hi), true) } else { (lo, e.next(hi), false) }
+}
+
+// MARK: Entry point
+
+/// The mouse moved the selection.
+pub fn Vim.clicked(mut v: Vim, mut e: Edit) {
+    if v.mode == .Insert || !v.command.is_empty() { return }
+    let m = e.main()
+    if m.is_empty() { v.mode = .Normal; v.go(mut e, m.caret) }
+    else { v.mode = .Visual; v.anchor = m.lo(); v.cursor = e.prev(m.hi()) }
+}
+
+/// False when the editor should handle the key itself (typing in Insert mode).
+pub fn Vim.key(mut v: Vim, mut e: Edit, k: VimKey) -> bool {
+    if v.mode == .Insert { return v.insert_key(mut e, k) }
+    if !v.command.is_empty() { v.command_key(mut e, k); return true }
+    if v.idle() && !v.replaying { v.keys.clear() }
+    if !v.replaying { v.keys.push(k.clone()) }
+    if v.mode == .Normal { v.normal(mut e, k) } else { v.visual(mut e, k) }
+    true
+}
+
+priv fn Vim.idle(v: Vim) -> bool { v.count.is_empty() && v.op_count.is_empty() && v.op.is_empty() && v.prefix.is_empty() }
+pub fn Vim.reset(mut v: Vim) { v.count = ""; v.op_count = ""; v.op = ""; v.prefix = "" }
+pub fn number(s: str) -> u64 { let at: u64 = 0; std.bytes.parse_u64(s, 10, mut at) catch { _ => 1 } }
+pub fn Vim.n(v: Vim) -> u64 { std.num.min(std.num.max(1, number(v.count) * number(v.op_count)), 100_000) }
+
+pub fn Vim.finish(mut v: Vim, change: bool) {
+    if change && !v.replaying { if v.mode == .Insert { v.recording = true } else { v.last = v.keys.clone() } }
+    v.reset()
+}
+
+priv fn Vim.insert_key(mut v: Vim, mut e: Edit, k: VimKey) -> bool {
+    match k {
+        .Esc => {
+            let p = e.main().caret
+            if v.recording && !v.replaying {
+                if p >= v.typed_from { v.keys.push(.Typed(text_of(e.slice(v.typed_from, p)))) }
+                v.keys.push(.Esc)
+                v.last = v.keys.clone()
+            }
+            v.recording = false
+            v.mode = .Normal
+            v.go(mut e, if p > ls(e, p) { e.prev(p) } else { p })
+            true
+        }
+        .Typed(t) => { e.insert(t); true }
+        _ => false
+    }
+}
+
+pub fn Vim.begin_insert(mut v: Vim, mut e: Edit, p: u64) { v.mode = .Insert; v.go(mut e, p); v.typed_from = e.main().caret }
+
+// MARK: Normal mode
+
+priv fn is_digit_key(c: str) -> bool { c.len() == 1 && c.byte(0) >= '0' && c.byte(0) <= '9' }
+
+priv fn Vim.normal(mut v: Vim, mut e: Edit, k: VimKey) {
+    if k is .Esc { v.reset(); return }
+    if !v.op.is_empty() { v.pending(mut e, k); return }
+    if !v.prefix.is_empty() { v.second(mut e, k); return }
+    match k {
+        .Ctrl(c) => v.control(mut e, c)
+        .Enter => v.motion(mut e, "j", "")
+        .Back => v.motion(mut e, "h", "")
+        .Tab => v.acts.push(.Forward)
+        .Char(c) => if is_digit_key(c) && (c != "0" || !v.count.is_empty()) { v.count.push(c) } else { v.command_char(mut e, c) }
+        _ => ()
+    }
+}
+
+pub fn Vim.control(mut v: Vim, mut e: Edit, c: str) {
+    let p = v.at(e)
+    match c {
+        "r" => { for _ in 0..v.n() { let _ = e.redo_step() }; v.go(mut e, e.main().lo()) }
+        "d" | "u" | "f" | "b" => {
+            let half = c == "d" || c == "u"
+            let lines = if half { std.num.max(1, v.page / 2) } else { std.num.max(1, std.num.max(v.page, 3) - 2) }
+            if !v.count.is_empty() { lines = lines * v.n() }
+            let line = e.line_of(p)
+            let to = if c == "d" || c == "f" { std.num.min(line + lines, e.lines.len() - 1) } else { line - std.num.min(line, lines) }
+            v.go(mut e, e.first_text(to))
+            v.acts.push(if half { .Center } else if c == "f" { .Top } else { .Bottom })
+        }
+        "o" => v.acts.push(.Back)
+        "i" => v.acts.push(.Forward)
+        "v" => v.begin_visual(mut e, .Visual)
+        _ => ()
+    }
+    v.reset()
+}
+
+priv fn Vim.command_char(mut v: Vim, mut e: Edit, c: str) {
+    let p = v.at(e)
+    let n = v.n()
+    match c {
+        "d" | "c" | "y" | ">" | "<" => v.op = c.clone()
+        "g" | "z" | "f" | "F" | "t" | "T" | "r" | "Z" => v.prefix = c.clone()
+        "i" => { v.begin_insert(mut e, p); v.finish(true) }
+        "a" => { v.begin_insert(mut e, std.num.min(le(e, p), e.next(p))); v.finish(true) }
+        "I" => { v.begin_insert(mut e, first_of(e, p)); v.finish(true) }
+        "A" => { v.begin_insert(mut e, le(e, p)); v.finish(true) }
+        "o" | "O" => { v.open_line(mut e, c == "o"); v.finish(true) }
+        "x" | "s" => {
+            v.cut(mut e, p, ahead(e, p, n), false)
+            if c == "s" { v.begin_insert(mut e, p) } else { v.go(mut e, p) }
+            v.finish(true)
+        }
+        "X" => {
+            let q = p
+            for _ in 0..n { if q > ls(e, p) { q = e.prev(q) } }
+            v.cut(mut e, q, p, false)
+            v.go(mut e, q)
+            v.finish(true)
+        }
+        "S" => { v.op = "c"; v.whole_lines(mut e) }
+        "C" | "D" => {
+            v.cut(mut e, p, le(e, p), false)
+            if c == "C" { v.begin_insert(mut e, p) } else { v.go(mut e, p) }
+            v.finish(true)
+        }
+        "Y" => { v.op = "y"; v.whole_lines(mut e) }
+        "p" | "P" => { v.put(mut e, c == "p", n); v.finish(true) }
+        "J" => { v.join(mut e, std.num.max(2, n)); v.finish(true) }
+        "~" => { let q = ahead(e, p, n); v.recase(mut e, p, q, "~"); v.go(mut e, q); v.finish(true) }
+        "u" => { for _ in 0..n { let _ = e.undo_step() }; v.go(mut e, e.main().lo()); v.finish(false) }
+        "." => { v.reset(); v.repeat(mut e, n) }
+        "v" => { v.begin_visual(mut e, .Visual); v.finish(false) }
+        "V" => { v.begin_visual(mut e, .Lines); v.finish(false) }
+        ":" | "/" | "?" => { v.reset(); v.command = c.clone() }
+        "*" | "#" => {
+            if e.word_at(p) is .Some(w) {
+                v.search = text_of(e.slice(w.lo(), w.hi()))
+                v.search_word = true
+                v.search_fwd = c == "*"
+                v.motion(mut e, "n", "")
+            }
+            v.finish(false)
+        }
+        _ => v.motion(mut e, c, "")
+    }
+}
+
+/// `n` characters after `p`, stopping at the end of the line.
+priv fn ahead(e: Edit, p: u64, n: u64) -> u64 {
+    let q = p
+    let end = le(e, p)
+    for _ in 0..n { if q >= end { break }; q = e.next(q) }
+    q
+}
+
+priv fn Vim.second(mut v: Vim, mut e: Edit, k: VimKey) {
+    let c = if k is .Char(x) { x.clone() } else { v.reset(); return }
+    let first = v.prefix.clone()
+    v.prefix = ""
+    let p = v.at(e)
+    match first {
+        "g" => match c {
+            "g" => { v.motion(mut e, "gg", ""); return }
+            "d" => if e.word_at(p) is .Some(w) { v.acts.push(.Word(text_of(e.slice(w.lo(), w.hi())))) }
+            "u" | "U" | "~" => { v.op = "g$c"; return }
+            _ => ()
+        }
+        "z" => match c { "z" => v.acts.push(.Center), "t" => v.acts.push(.Top), "b" => v.acts.push(.Bottom), _ => () }
+        "Z" => match c { "Z" => v.acts.push(.SaveClose), "Q" => v.acts.push(.Close), _ => () }
+        "r" => {
+            let n = v.n()
+            let q = p
+            let r: Vec<u8> = []
+            for _ in 0..n { if q < le(e, p) { q = e.next(q); r.push_str(c) } }
+            if q > p && r.len() == n * c.len() {
+                let _ = e.replace(p, q - p, r, Sel.at(p + r.len() - c.len()))
+            }
+            v.finish(true)
+            return
+        }
+        _ => { v.find_kind = first.clone(); v.find_char = c.clone(); v.motion(mut e, first, c); return }
+    }
+    v.finish(false)
+}

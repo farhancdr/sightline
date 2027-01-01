@@ -1,0 +1,85 @@
+/// Which panel is open, what shows on the right, and how much room each part gets.
+namespace sightline
+
+/// Like the Swift app: Changes shows a diff, History a commit, Files and Search the open file.
+@derive(Copy, Eq)
+pub enum Front { File, Diff, Commit, Blank }
+
+pub fn App.front(a: App) -> Front {
+    if !a.tabs.active.is_empty() { return if a.tab_diff { .Diff } else { .File } }
+    match a.panel { .Changes => .Diff, .History => .Commit, _ => .Blank }
+}
+
+pub fn App.in_diff(a: App) -> bool { let f = a.front(); f == .Diff || f == .Commit }
+
+/// The File / Diff switch over an open file.
+pub fn App.show_tab_diff(mut a: App, on: bool) {
+    if on == a.tab_diff || a.tabs.active.is_empty() { return }
+    if !on { a.show_tab(); return }
+    let .Some(i) = a.change_of(a.short_path(a.tabs.active)) else { return }
+    let .Some(f) = a.file_at(i) else { return }
+    a.tab_diff = true
+    a.sel_path = f.path.clone()
+    a.sel_area = f.area
+    a.load_diff(true)
+}
+
+pub fn App.show_panel(mut a: App, p: Panel) {
+    let was = a.panel
+    a.panel = p
+    if !a.set.panel { a.set.panel = true; a.set_dirty = true }
+    if p == .Changes || p == .History {
+        a.leave_tab()
+        if p == .Changes { a.show_change() }
+        else if a.commits.is_empty() { a.ask_log(0) }
+        else if a.open_commit is .None { a.open_first_commit() } else { a.show_commit_file() }
+    } else if a.tabs.active.is_empty() {
+        let t = a.last_tab()
+        if t.is_empty() { a.clear_doc() } else { a.tabs.active = t; a.show_tab() }
+    }
+    if p == .Files { a.load_tree() }
+    if p == .Search { a.focus = .Search; a.focused = .None; if was != .Search { a.find.spec.exclude = a.set.exclude.clone() } }
+}
+
+pub fn App.leave_tab(mut a: App) { a.tabs.active = ""; a.tab_diff = false }
+
+/// The tab last in front in the open repo, else its newest one.
+pub fn App.last_tab(a: App) -> str {
+    let root = a.repo_path()
+    if a.last_tabs.get_view(root) is .Some(p) { if a.tabs.index_of(p) is .Some(_) { return p.to_owned() } }
+    let out = ""
+    for p in a.tabs.paths { if a.repo_of(p) == a.repo && a.repo.is_some() { out = p.clone() } }
+    out
+}
+
+/// Back to the change that was selected before a file covered it.
+pub fn App.show_change(mut a: App) {
+    if a.sel_path.is_empty() && !a.kept_path.is_empty() { a.sel_path = a.kept_path.clone(); a.sel_area = a.kept_area }
+    if a.selected_file() is .Some(_) { a.load_diff(true) } else { a.sel_path = ""; a.clear_doc(); a.select_first() }
+}
+
+/// The scroll offset that shows a row, moved no more than needed.
+pub fn in_view(scroll: f32, y: f32, h: f32, view: f32) -> f32 {
+    if y < scroll { y } else if y + h > scroll + view { y + h - view } else { scroll }
+}
+
+pub fn App.term_h(a: App) -> f32 { if a.set.terminal && a.repo.is_some() { std.f32.min(a.term_height, a.win_h - 200.0) } else { 0.0 } }
+
+pub fn App.detail_w(a: App) -> f32 {
+    std.f32.max(a.win_w - (if a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }) - (if a.set.panel { a.set.panel_w + GRIP } else { 0.0 }), 200.0)
+}
+
+/// The open repo, like the Swift app's title.
+pub fn App.window_title(a: App) -> str {
+    if a.repo is .Some(r) { return a.repos[r].name() }
+    if a.root.is_empty() { "Sightline" } else { base_name(a.root) }
+}
+
+/// Drags the edge of the repo list or the panel to `w`, leaving room for the file.
+pub fn App.widen(mut a: App, side: bool, w: f32) {
+    let other = if side { if a.set.panel { a.set.panel_w } else { 0.0 } } else { if a.set.sidebar { a.set.side_w } else { 0.0 } }
+    let least: f32 = if side { 180.0 } else { 260.0 }
+    let most: f32 = if side { 420.0 } else { 640.0 }
+    let fit = std.f32.max(std.f32.min(std.f32.min(w, most), a.win_w - other - 320.0), least)
+    if side { a.set.side_w = fit } else { a.set.panel_w = fit }
+}

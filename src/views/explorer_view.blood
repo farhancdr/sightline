@@ -1,0 +1,98 @@
+/// The file explorer.
+namespace sightline
+
+pub fn explorer(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+    let over = !a.tree.drop.is_empty() && a.tree.drop == a.repo_path()
+    v.row("new", ui.Box { h: fixed(TREE_TOP), gap: 2.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgba(l, ACCENT, if over { 0.18 } else { 0.0 })) }) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TREE_TOP - 1.0, a.set.panel_w, 1.0), fill: rgb(l, BORDER) })
+        let name = match a.repo { .Some(r) => std.text.ascii_upper_str(a.repos[r].name()), .None => "" }
+        line(l, mut v, "t", name, 10.5, MUTED)
+        icon_button(a, mut v, "file", "doc.badge.plus", "New File… (⌘N)", MUTED, .Prompt(.NewFile))
+        icon_button(a, mut v, "folder", "folder.badge.plus", "New Folder… (⌥⌘N)", MUTED, .Prompt(.NewFolder))
+        icon_button(a, mut v, "fold", "rectangle.compress.vertical", "Collapse all folders", MUTED, .Tree(.Collapse))
+    }
+    file_tree(a, l, mut v, h - TREE_TOP)
+}
+
+pub fn file_tree(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+    let rows = a.tree.rows()
+    let scroll = clamp_scroll(a.tree.scroll, rows.len().to_f32() * TREE_ROW, view)
+    let codes: Map<str, u8> = Map.new()
+    let folders: Set<str> = Set.new()
+    let root = a.repo_path()
+    if a.status() is .Some(s) { for f in s.files {
+        let key = "$root/${f.path}"
+        // The working tree wins over what is staged.
+        if f.area != .Staged || codes.get_view(key) is .None { let _ = codes.insert(key, f.code) }
+        let d = dir_name(f.path)
+        while !d.is_empty() { let bare = d[0..d.len() - 1].clone(); if !folders.insert("$root/$bare") { break }; d = dir_name(bare) }
+    } }
+    let w = a.set.panel_w
+    v.col("tree", ui.Box { w: fixed(w), h: fixed(view), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if rows.is_empty() { note(l, mut v, "No files", w) }
+        let first = (scroll / TREE_ROW).to_u64()
+        let end = std.num.min(rows.len(), first + (view / TREE_ROW).to_u64() + 2)
+        v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * TREE_ROW - scroll, sticky: .None, count: rows.len() }) { mut v =>
+            for i in first..end {
+                let path = a.tree.path(rows[i])
+                let e = a.tree.dirs[rows[i].dir].entries[rows[i].entry]
+                let code: u8 = if e.dir { if folders.contains(path) { '*' } else { 0 } } else { match codes.get_view(path) { .Some(c) => c, .None => 0 } }
+                tree_row(a, l, mut v, i, path, e, rows[i].depth, code)
+            }
+        }
+    }
+    v.on_input { move ev =>
+        // Above the list is its header: dropping there moves to the repo's top folder.
+        let row = if ev.y < 0.0 { rows.len() } else { ((ev.y + scroll) / TREE_ROW).to_u64() }
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(.Tree(.Scroll { dy, view }))
+            .Down { button: .Right, .. } => .Send(.TreeMenu(row))
+            .Down { .. } => if a.hover == .Tree(row) && ev.x > w - 56.0 && ev.x < w - 32.0 && !ev.mods.shift && !ev.mods.cmd { .Send(.CopyTreePath(row)) } else { .Send(.Tree(.Press { row, extend: ev.mods.shift, toggle: ev.mods.cmd })) }
+            .Move => {
+                if !a.tree.press.is_empty() { return .Send(.Tree(.DragTo(row))) }
+                let spot: Spot = if row < rows.len() { .Tree(row) } else { .None }
+                if a.hover == spot { .Pass } else { .Send(.Hover { spot, text: if row < rows.len() { a.short_path(a.tree.path(rows[row])) } else { "" }, x: ev.rect.x + 14.0, y: ev.rect.y + (row + 1).to_f32() * TREE_ROW - scroll + 3.0 }) }
+            }
+            .Leave => if a.hover is .Tree(_) { .Send(.Hover { spot: .None, text: "", x: 0.0, y: 0.0 }) } else { .Pass }
+            .Up { .. } => .Send(.Tree(.Drop))
+            .Key { key, .. } => match key {
+                .Down => .Send(.Tree(.Move { down: true, extend: ev.mods.shift }))
+                .Up => .Send(.Tree(.Move { down: false, extend: ev.mods.shift }))
+                .Right => if ev.mods.cmd { .Pass } else { .Send(.Tree(.Side(true))) }
+                .Left => if ev.mods.cmd { .Pass } else { .Send(.Tree(.Side(false))) }
+                .Enter => if ev.mods.cmd { .Pass } else { .Send(.Tree(.Enter)) }
+                .Backspace => if ev.mods.cmd { .Send(.Tree(.Trash)) } else { .Pass }
+                .F { n } => if n == 2 { .Send(.Tree(.Rename)) } else { .Pass }
+                _ => .Pass
+            }
+            _ => .Pass
+        }
+    }
+}
+
+/// `code`: a file's status letter, `*` for a folder with changes inside, 0 for nothing.
+priv fn tree_row(a: App, l: bool, mut v: ui.View<Msg>, i: u64, path: str, e: Entry, depth: u64, code: u8) {
+    let on = a.tree.sel.contains(path)
+    let here = a.hover == .Tree(i)
+    let into = !a.tree.drop.is_empty() && a.tree.drop != a.repo_path() && (a.tree.drop == path || path.starts_with("${a.tree.drop}/"))
+    let fill = if into { rgba(l, ACCENT, 0.18) } else if on { rgba(l, if a.focus == .Tree { ACCENT } else { MUTED }, 0.28) } else { rgba(l, MUTED, if here { 0.10 } else { 0.0 }) }
+    v.row_ix(i, ui.Box { w: .Fill, h: fixed(TREE_ROW), pad: ui.Insets.xy(6.0, 1.0) }) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center, pad: ui.Insets { left: 6.0 + depth.to_f32() * 12.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 5.0, bg: .Some(fill), clip_children: true, opacity: if e.ignored { 0.45 } else { 1.0 } }) }) { mut v =>
+            if e.dir {
+                let open = match a.tree.dir_ix(path) { .Some(d) => a.tree.dirs[d].open, .None => false }
+                symbol(l, mut v, "fold", if open { "chevron.down" } else { "chevron.right" }, 12.0, 8.5, MUTED)
+                symbol(l, mut v, "type", if open { "folder.fill" } else { "folder" }, 17.0, 12.0, ACCENT)
+            } else {
+                v.spacer("fold", fixed(12.0), fixed(1.0))
+                symbol(l, mut v, "type", file_icon(e.name), 17.0, 12.0, MUTED)
+            }
+            line(l, mut v, "n", e.name, 12.5, if code == 0 { TEXT } else if code == '*' { MODIFIED } else { status_color(code) })
+            let done = a.copied == .Tree(i)
+            if here || done {
+                v.row("copy", ui.Box { w: fixed(20.0), h: fixed(17.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(rgb(l, CANVAS)), radius: 4.0, border_w: 1.0, border: .Some(rgb(l, BORDER)) }) }) { mut v => symbol(l, mut v, "i", if done { "checkmark" } else { "doc.on.doc" }, 15.0, 10.0, if done { ADDED } else { TEXT }) }
+            }
+            if code == '*' { v.row("dot", ui.Box { w: fixed(12.0), h: fixed(12.0) }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, 3.0, 6.0, 6.0), fill: rgb(l, MODIFIED), radius: 3.0 }) } }
+            else if code != 0 { code_letter(l, mut v, code) } else { v.spacer("dot", fixed(12.0), fixed(1.0)) }
+        }
+    }
+}

@@ -1,0 +1,189 @@
+/// Vim: where a motion goes, and searching.
+namespace sightline
+
+pub fn Vim.motion(mut v: Vim, mut e: Edit, c: str, ch: str) {
+    if v.hop(e, c, ch, v.at(e), false) is .Some(h) { v.go(mut e, h.to, c == "j" || c == "k" || c == "$") }
+    v.finish(false)
+}
+
+priv fn hop(to: u64, kind: Kind) -> Option<Hop> { .Some(Hop { to, kind }) }
+
+pub fn Vim.hop(mut v: Vim, e: Edit, c: str, ch: str, p: u64, op: bool) -> Option<Hop> {
+    let n = v.n()
+    let q = p
+    match c {
+        "h" => { for _ in 0..n { if q > ls(e, p) { q = e.prev(q) } }; hop(q, .Exclusive) }
+        "l" | " " => { q = ahead(e, p, n); hop(if op { q } else { std.num.min(q, last_char(e, p)) }, .Exclusive) }
+        "j" | "k" => {
+            let line = e.line_of(p)
+            let to = if c == "j" { std.num.min(line + n, e.lines.len() - 1) } else { line - std.num.min(line, n) }
+            if to == line { return if op { hop(p, .Linewise) } else { .None } }
+            let col = if v.goal == std.u64.MAX { e.column(p) } else { v.goal }
+            v.goal = col
+            hop(std.num.min(e.at_column(to, col), last_char(e, e.lines[to])), .Linewise)
+        }
+        "w" | "W" => {
+            for _ in 0..n { q = word_next(e, q, c == "W") }
+            // "dw" on a line's last word stops at the end of the line.
+            if op && ls(e, q) != ls(e, p) && le(e, p) > p { q = le(e, p) }
+            hop(q, .Exclusive)
+        }
+        "b" | "B" => { for _ in 0..n { q = word_back(e, q, c == "B") }; hop(q, .Exclusive) }
+        "e" | "E" => { for _ in 0..n { q = word_last(e, q, c == "E") }; hop(q, .Inclusive) }
+        "0" => hop(ls(e, p), .Exclusive)
+        "^" | "_" => hop(first_of(e, p), .Exclusive)
+        "$" => {
+            let line = std.num.min(e.line_of(p) + n - 1, e.lines.len() - 1)
+            v.goal = 1_000_000
+            hop(last_char(e, e.lines[line]), if op && blank_line(e, e.lines[line]) { .Exclusive } else { .Inclusive })
+        }
+        "G" | "gg" => {
+            let counted = !v.count.is_empty() || !v.op_count.is_empty()
+            let line = if counted { std.num.min(n, e.lines.len()) - 1 } else if c == "gg" { 0 } else { e.lines.len() - 1 }
+            hop(e.first_text(line), .Linewise)
+        }
+        "}" | "{" => { for _ in 0..n { q = paragraph(e, q, c == "}") }; hop(q, .Exclusive) }
+        "%" => match bracket(e, p) { .Some(x) => hop(x, .Inclusive), .None => .None }
+        "f" | "F" | "t" | "T" => find_on_line(e, c, ch, p, n, false)
+        ";" | "," => {
+            let kind = if c == ";" { v.find_kind.clone() } else { match v.find_kind { "f" => "F", "F" => "f", "t" => "T", _ => "t" } }
+            if v.find_kind.is_empty() { .None } else { find_on_line(e, kind, v.find_char, p, n, true) }
+        }
+        "n" | "N" => {
+            for _ in 0..n {
+                match v.seek(e, q, v.search_fwd == (c == "n")) { .Some(x) => q = x, .None => return .None }
+            }
+            hop(q, .Exclusive)
+        }
+        _ => .None
+    }
+}
+
+priv fn word_next(e: Edit, p: u64, big: bool) -> u64 {
+    let n = e.len()
+    let i = p
+    if i >= n { return n }
+    let k = class_of(e, i, big)
+    if k == 1 || k == 2 { while i < n && class_of(e, i, big) == k { i += 1 } }
+    while i < n {
+        let c = class_of(e, i, big)
+        if c == 1 || c == 2 { break }
+        i += 1
+        // An empty line stops the motion.
+        if c == 3 && at_byte(e, i - 1) == '\n' && i < n && class_of(e, i, big) == 3 { return i }
+    }
+    i
+}
+
+priv fn word_back(e: Edit, p: u64, big: bool) -> u64 {
+    if p <= 1 { return 0 }
+    let i = p - 1
+    while i > 0 {
+        let c = class_of(e, i, big)
+        if c == 1 || c == 2 { break }
+        if c == 3 && at_byte(e, i - 1) == '\n' { return i }
+        i -= 1
+    }
+    let k = class_of(e, i, big)
+    while i > 0 && class_of(e, i - 1, big) == k { i -= 1 }
+    i
+}
+
+priv fn word_last(e: Edit, p: u64, big: bool) -> u64 {
+    let n = e.len()
+    let i = e.next(p)
+    while i < n && (class_of(e, i, big) == 0 || class_of(e, i, big) == 3) { i += 1 }
+    if i >= n { return if n > 0 { e.prev(n) } else { 0 } }
+    let k = class_of(e, i, big)
+    while e.next(i) < n && class_of(e, e.next(i), big) == k { i = e.next(i) }
+    i
+}
+
+priv fn paragraph(e: Edit, p: u64, down: bool) -> u64 {
+    let l = ls(e, p)
+    while blank_line(e, l) && next_line(e, l, down) != l { l = next_line(e, l, down) }
+    while !blank_line(e, l) {
+        let m = next_line(e, l, down)
+        if m == l { return if down { last_char(e, l) } else { l } }
+        l = m
+    }
+    l
+}
+
+priv fn next_line(e: Edit, l: u64, down: bool) -> u64 { if down { down_line(e, l) } else { up_line(e, l) } }
+priv fn matches_at(e: Edit, p: u64, ch: str) -> bool { p + ch.len() <= e.len() && std.bytes.eq(e.slice(p, p + ch.len()), ch) }
+
+priv fn find_on_line(e: Edit, kind: str, ch: str, p: u64, n: u64, again: bool) -> Option<Hop> {
+    if ch.is_empty() { return .None }
+    let lo = ls(e, p)
+    let end = le(e, p)
+    let q = p
+    let ahead_ = kind == "f" || kind == "t"
+    for i in 0..n {
+        let skip = (kind == "t" || kind == "T") && (again || i > 0)
+        if ahead_ {
+            let x = e.next(q)
+            if skip { x = e.next(x) }
+            while x < end && !matches_at(e, x, ch) { x = e.next(x) }
+            if x >= end { return .None }
+            q = if kind == "t" { e.prev(x) } else { x }
+        } else {
+            if q == lo { return .None }
+            let x = e.prev(q)
+            if skip { if x == lo { return .None }; x = e.prev(x) }
+            while x > lo && !matches_at(e, x, ch) { x = e.prev(x) }
+            if !matches_at(e, x, ch) { return .None }
+            q = if kind == "T" { e.next(x) } else { x }
+        }
+    }
+    hop(q, if ahead_ { .Inclusive } else { .Exclusive })
+}
+
+priv fn partner(c: u8) -> (u8, bool) {
+    match c { '(' => (41, true), '[' => (93, true), '{' => (125, true), ')' => (40, false), ']' => (91, false), '}' => (123, false), _ => (0, false) }
+}
+
+priv fn bracket(e: Edit, p: u64) -> Option<u64> {
+    let i = p
+    let end = le(e, p)
+    while i < end && partner(e.text[i]).0 == 0 { i += 1 }
+    if i >= end { return .None }
+    let open = e.text[i]
+    let (close, forward) = partner(open)
+    let depth: u64 = 0
+    while true {
+        if e.text[i] == open { depth += 1 } else if e.text[i] == close { depth -= 1 }
+        if depth == 0 { return .Some(i) }
+        if forward { i += 1; if i >= e.len() { break } } else { if i == 0 { break }; i -= 1 }
+    }
+    .None
+}
+
+/// Every match of a pattern; lower-case patterns ignore case. An invalid pattern is searched as plain text.
+pub fn Vim.hits(v: Vim, e: Edit) -> Vec<Sel> {
+    if v.search_word { return e.occurrences(v.search, true) }
+    pattern_hits(e.text, v.search, v.search == std.text.lower(v.search))
+}
+
+pub fn pattern_hits(text: [u8], pattern: str, fold: bool) -> Vec<Sel> {
+    let out: Vec<Sel> = []
+    let m = match try regex.Matcher.compile(if fold { "(?i)$pattern" } else { pattern.clone() }, regex.CompileOptions {}) {
+        .Ok(m) => m
+        .Err(_) => return out
+    }
+    let found = std.buf.new<regex.Span>()
+    m.find_all_bytes_into(text, mut found)
+    for i in 0..found.len() { if found[i].hi > found[i].lo { out.push(Sel { anchor: found[i].lo, caret: found[i].hi }) } }
+    out
+}
+
+pub fn Vim.seek(v: Vim, e: Edit, p: u64, forward: bool) -> Option<u64> {
+    if v.search.is_empty() { return .None }
+    let all = v.hits(e)
+    if all.is_empty() { return .None }
+    if forward { for s in all { if s.lo() > p { return .Some(s.lo()) } }; return .Some(all[0].lo()) }
+    let best = all[all.len() - 1].lo()
+    for s in all { if s.lo() < p { best = s.lo() } }
+    if all[0].lo() >= p { best = all[all.len() - 1].lo() }
+    .Some(best)
+}

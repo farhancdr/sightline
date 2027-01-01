@@ -1,0 +1,238 @@
+/// The `App` value: everything one window shows and remembers. `Msg`s and finished jobs change it, the views draw it.
+/// No I/O here: work is queued in `outbox` as `Job`s, and the answers come back through `App.receive`.
+namespace sightline
+
+@derive(Copy, Eq, Show)
+pub enum Panel { Changes, Files, History, Search }
+
+@derive(Copy, Eq, Show)
+pub enum Overlay { None, Files, Branches, Folders, Ask, Prompt, Picture }
+
+pub const ROW: f32 = 18.0
+pub const DIFF_INSET: f32 = 4.0
+pub const REPO_ROW: f32 = 40.0
+pub const HEAD_ROW: f32 = 26.0
+pub const FILE_ROW: f32 = 26.0
+pub const COMMIT_ROW: f32 = 42.0
+pub const COMMIT_FILE_ROW: f32 = 40.0
+pub const LOG_PAGE: u64 = 100
+
+/// The git command that is running, for its spinner.
+@derive(Copy, Eq)
+pub enum Doing { None, Commit, Switch, Other }
+
+pub struct App {
+    /// The window's number, from 1.
+    pub win: u64 = 1
+    pub hover: Spot = .None
+    pub tip: Tip = Tip {}
+    pub doing: Doing = .None
+    /// The fetch (0), pull (1) or push (2) that is running.
+    pub syncing: Option<u64> = .None
+    /// The commit message as edited; `message` is its text.
+    pub note: Edit = Edit {}
+    pub note_on: bool = false
+    pub note_press: bool = false
+    pub note_paste: bool = false
+    /// The open file shows its diff.
+    pub tab_diff: bool = false
+    pub pics: Vec<Pic> = []
+    pub zoom: Zoom = Zoom {}
+    /// Decoded pictures to upload, and uploaded ones to free.
+    pub arrived: Vec<Pixels> = []
+    pub unused: Vec<ui.ImageId> = []
+    /// The change that was selected when a file covered it.
+    pub kept_path: str = ""
+    pub kept_area: Area = .Unstaged
+    /// Repo path → the tab last in front there.
+    pub last_tabs: Map<str, str> = Map.new()
+    /// The diff was closed with ⌘W; it stays closed until something is picked.
+    pub closed: bool = false
+    pub full_diff: bool = false
+    pub dpick: DiffPick = DiffPick {}
+    pub dpress: bool = false
+    pub dividing: bool = false
+    pub on_divider: bool = false
+    /// Sideways scroll of the old side; `scroll_x` is the new side's.
+    pub scroll_lx: f32 = 0.0
+    /// What was just copied: its button shows a checkmark for a moment.
+    pub copied: Spot = .None
+    pub open_commit: Option<Commit> = .None
+    pub commit_body: str = ""
+    pub commit_file: Option<u64> = .None
+    pub cfile_scroll: f32 = 0.0
+    pub log_loading: bool = false
+    pub branches_loading: bool = false
+    pub branch_scroll: f32 = 0.0
+    pub tab_scroll: f32 = 0.0
+    pub recent: Vec<str> = []
+    pub beep: bool = false
+    /// The notice is about something that went well.
+    pub notice_ok: bool = true
+    /// `Settle` ticks a notice has been up.
+    pub notice_age: u64 = 0
+    /// GitHub Light instead of Dark.
+    pub light: bool = false
+    pub root: str = ""
+    pub repos: Vec<Repo> = []
+    pub statuses: Map<u64, Status> = Map.new()
+    pub scanning: bool = true
+    pub repo: Option<u64> = .None
+    pub repo_filter: str = ""
+    pub repo_scroll: f32 = 0.0
+    pub panel: Panel = .Changes
+    pub file_scroll: f32 = 0.0
+    /// The selected change: its area and path, so it survives a status refresh.
+    pub sel_path: str = ""
+    pub sel_area: Area = .Unstaged
+    pub message: str = ""
+    /// Unfinished commit messages of the other repos, by path.
+    pub drafts: Map<str, str> = Map.new()
+    pub sizing: Option<bool> = .None
+    pub edge: Option<bool> = .None
+    pub doc: DiffDoc = DiffDoc {}
+    pub colors: Colors = Colors {}
+    pub doc_title: str = ""
+    pub ticket: u64 = 0
+    pub loading: bool = false
+    /// Scroll back to the first change when the next document arrives.
+    pub reveal: bool = false
+    pub scroll_x: f32 = 0.0
+    pub scroll_y: f32 = 0.0
+    pub diff_view: f32 = 600.0
+    pub commits: Vec<Commit> = []
+    pub commit: Option<u64> = .None
+    pub commit_files: Vec<CommitFile> = []
+    pub history_scroll: f32 = 0.0
+    /// History of one file or folder (repo-relative), "" for the whole repo.
+    pub history_of: str = ""
+    pub unpushed: Set<str> = Set.new()
+    pub overlay: Overlay = .None
+    pub query: str = ""
+    pub pick: u64 = 0
+    pub index: FileIndex = FileIndex {}
+    pub hits: Vec<Hit> = []
+    pub branches: Vec<Branch> = []
+    pub asking: Asking = .None
+    pub prompt: Prompt = .GoLine
+    /// ⌘P looks in this repo only.
+    pub pick_here: bool = false
+    pub set: Settings = Settings {}
+    pub set_dirty: bool = false
+    pub win_w: f32 = 1360.0
+    pub win_h: f32 = 860.0
+    /// Unix seconds, for "3 days ago" and the Recent order.
+    pub now: i64 = 0
+    pub edits: Vec<Edit> = []
+    pub vim: Vim = Vim {}
+    pub pending: Loc = Loc { path: "" }
+    pub trail: Vec<Loc> = []
+    pub trail_at: u64 = 0
+    pub drag_from: Loc2 = Loc2 {}
+    pub tree: Tree = Tree {}
+    pub finder: Finder = Finder {}
+    pub find: Search = Search {}
+    pub prints: Map<str, str> = Map.new()
+    pub blame: Blame = Blame {}
+    pub blame_due: bool = false
+    /// Quiet time since the last edit, in `Settle` ticks.
+    pub settle: u64 = 0
+    /// Lines picked in the diff's gutter, 0 for none.
+    pub pick_from: u64 = 0
+    pub pick_to: u64 = 0
+    /// Text for the clipboard; the main loop puts it there.
+    pub clip: Option<str> = .None
+    pub want_paste: bool = false
+    pub notice: str = ""
+    pub term_height: f32 = 260.0
+    /// This window is to close.
+    pub quitting: bool = false
+    pub login_path: str = ""
+    pub home: str = ""
+    /// Folders of the ⌃R list that aren't on disk.
+    pub gone: Vec<str> = []
+    /// A folder that was picked there, for `Desk` to open.
+    pub go: Option<FolderPick> = .None
+    pub page: MdPage = MdPage {}
+    pub panes: Vec<Pane> = []
+    /// Input waiting for the open repo's terminal.
+    pub term_in: Vec<ui.terminal.PaneInput> = []
+    pub term_face: u8 = 4
+    pub term_fds: Vec<i32> = []
+    pub term_next: u64 = 0
+    pub term_wheel: f32 = 0.0
+    pub term_paste: bool = false
+    pub term_restart: bool = false
+    pub cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    /// The mouse button went down in the editor.
+    pub pressing: bool = false
+    /// Where the text of an edited file waits for `git blame`.
+    pub scratch: str = "/dev/null"
+    pub tabs: TabList = TabList {}
+    /// Editors found on this Mac.
+    pub editors: Vec<str> = []
+    pub typing: bool = false
+    /// A menu the main loop should open.
+    pub popup: Option<Ctx> = .None
+    pub error: str = ""
+    pub busy: u64 = 0
+    pub acting: bool = false
+    pub outbox: Vec<Job> = []
+    /// What should take the keyboard next; the main loop moves it there.
+    pub focus: Focus = .None
+    pub focused: Focus = .None
+}
+
+pub fn App.status(a: App) -> Option<view Status> {
+    match a.repo { .Some(r) => a.statuses.get_view(r), .None => .None }
+}
+
+pub fn clamp_scroll(y: f32, content: f32, view: f32) -> f32 {
+    let most = content - view
+    if most <= 0.0 || y < 0.0 { 0.0 } else if y > most { most } else { y }
+}
+
+pub fn App.send(mut a: App, move j: Job) {
+    a.outbox.push(move j)
+    a.busy += 1
+}
+
+pub fn App.repo_path(a: App) -> str {
+    match a.repo { .Some(r) => a.repos[r].path.clone(), .None => "" }
+}
+
+pub fn App.start(mut a: App, root: str) {
+    a.root = root.clone()
+    if !root.is_empty() { a.scanning = true; a.send(.Scan { root: root.clone() }) } else { a.scanning = false }
+}
+
+/// A short note in the header, gone after two seconds.
+pub fn App.say(mut a: App, text: str) { a.notice = text.clone(); a.notice_age = 0; a.notice_ok = true }
+
+pub fn App.has_changes(a: App) -> bool { match a.status() { .Some(s) => !s.files.is_empty(), .None => false } }
+
+pub fn App.file_at(a: App, i: u64) -> Option<FileChange> {
+    match a.status() { .Some(s) => if i < s.files.len() { .Some(s.files[i].clone()) } else { .None }, .None => .None }
+}
+
+/// The repo that owns an absolute path: the deepest one containing it.
+pub fn App.repo_of(a: App, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let len: u64 = 0
+    for i in 0..a.repos.len() {
+        if path.starts_with("${a.repos[i].path}/") && a.repos[i].path.len() >= len { best = .Some(i); len = a.repos[i].path.len() }
+    }
+    best
+}
+
+/// Files with edits that aren't on disk.
+pub fn App.unsaved(a: App) -> u64 {
+    let n: u64 = 0
+    for e in a.edits { if e.dirty { n += 1 } }
+    n
+}
+
+priv fn dir_of(p: str) -> str { let d = dir_name(p); if d.len() > 1 { d[0..d.len() - 1].clone() } else { d } }
+
+@derive(Copy, Eq)
+pub enum Focus { None, Query, Editor, Filter, Find, Search, Prompt, Terminal, Tree, Message, Answer, Zoom, Repos, List, Files, Diff }

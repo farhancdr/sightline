@@ -44,6 +44,8 @@ So Sightline does just those things, quickly.
 - **⌘-click any name** (function, class, variable) to search its repo for it: exact case, whole word, in files
   of the same language (a `.ts` file searches `*.ts, *.tsx, …`). A lightweight "find usages" with no language server.
 - **⌥- / ⌥=: go back / forward** through the places you jumped from (search results, ⌘P, the explorer).
+- **Several windows** (⇧⌘N): a new one opens the same folder, ready for another repo; ⌘O gives it another folder.
+- **⌃R: recent folders**: ⏎ opens one here, ⌘⏎ (or ⌘-click) in a new window. A folder that is already open comes to the front.
 - **⌘T: jump to a repo**, sorted by folder, most recently opened, most opened, or most local changes.
 
 **Made for reviewing AI changes**
@@ -115,6 +117,7 @@ Every push to `main` that changes the app publishes a new release automatically
 | Key | Action |
 |---|---|
 | ⌘P | Go to file (Tab switches between this repo and all repos) |
+| ⇧⌘N | New window (⌘` switches between windows) |
 | ⌘N / ⌥⌘N | New file / new folder (in the selected explorer folder; `a/b/c.ts` creates folders too) |
 | ⌘⌫ (file explorer) | Move the selected files/folders to the Trash (asks first) |
 | ⌘T | Find repo (⏎ opens the top match, ⎋ clears) |
@@ -153,6 +156,7 @@ Every push to `main` that changes the app publishes a new release automatically
 | ⌘F | Find in file |
 | ⇧⌘T | Cycle theme (System → Light → Dark) |
 | ⌘O | Open a root folder |
+| ⌃R | Recent folders (⏎ opens here, ⌘⏎ in a new window). The terminal and Vim mode keep ⌃R for themselves |
 | ⌘R | Refresh all repos |
 | ⇧⌘R | Rescan for repos |
 
@@ -171,7 +175,7 @@ make pictures                    # retakes this page's pictures on a made-up wor
 ```
 
 ```
-src/              the app, in Blood; mac_ui.m draws the parts macOS owns (menu bar, toolbar, Mermaid's web view)
+src/              the app, in Blood, a folder a feature; native/mac_ui.m draws the parts macOS owns (menu bar, toolbar, Mermaid's web view)
 Resources/        Info.plist, icons, DMG background, Mermaid, Design/ sources
 scripts/          DMG layout, pictures, asset rendering, next release version
 docs/images/      the pictures above
