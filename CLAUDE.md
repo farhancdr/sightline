@@ -57,6 +57,7 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
 - Blood's windows hide the title bar under the content: buttons cover it and double-click does nothing. `mac_ui.m` restores
   the normal one, and removes Blood's own "Close" item (its ⌘W closed the window instead of a tab). `--shot` pictures show only the content, never the title bar: check window changes in the real window.
 - While a question (`overlay == .Ask`) is open, keys reach only its own buttons: give one the keyboard with `Focus.Answer`.
+- A list or question over the window (`shade`) keeps keys from `shortcuts`: say esc again inside it with `v.key(.Escape, …)`.
 - Column widths live in `Settings` (`side_w`, `panel_w`), each with a `GRIP` wide edge after it; `SIDE_W`/`PANEL_W` are only the defaults.
 - Drawing: `v.paint_rect`/`paint_text` come before a node's children, a node takes one `on_input`, and `v.stack` lays children over
   each other. An overlay needs its own `Focus` (as `Zoom`): what was focused below it otherwise keeps getting the keys, esc too.
@@ -70,6 +71,8 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
   the window loop is not a drawn frame: count frames with `MacUi.shown`.
 - Git is always the `git` CLI. Pull is `--ff-only` and push never forces; surface git's error.
 - Tests must not touch user state: temp git repos only.
+- Tests are small: one rule each, on an `App` value and `Msg`s, in the `*_tests.blood` of that topic. Blood runs them side by side and
+  keeps the results of those a change can't affect. Git, disk and drawing only where they are what is tested.
 - The app is called Sightline but keeps the bundle id `io.github.farhancdr.sightline.blood` and its own settings, so it can sit next to the SwiftUI one.
 - DMG: Finder's layout pass deletes `.VolumeIcon.icns`, so the volume icon is applied after it; layout failure is non-fatal for CI.
   Stage it outside `src/`: Blood refuses to run in a folder that holds a link.

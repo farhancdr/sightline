@@ -1,0 +1,41 @@
+/// The recent folders (⌃R).
+namespace sightline
+
+test "recent folders: an opened one moves to the top, once" {
+    let a = App { root: "/b" }
+    a.set.folders = ["/a", "/b", "/c"]
+    a.note_folder()
+    assert a.set.folders == ["/b", "/a", "/c"] && a.set_dirty
+}
+
+test "recent folders: the same one again saves nothing" {
+    let a = App { root: "/a" }
+    a.set.folders = ["/a"]
+    a.note_folder()
+    assert !a.set_dirty
+}
+
+test "recent folders: the list stays short" {
+    let a = App {}
+    for i in 0..40u64 { a.root = "/f$i"; a.note_folder() }
+    assert a.set.folders.len() == 30 && a.set.folders[0] == "/f39"
+}
+
+test "recent folders: no folder is not remembered" {
+    let a = App {}
+    a.note_folder()
+    assert a.set.folders.is_empty()
+}
+
+test "recent folders: return on an empty list does nothing" {
+    let a = App { root: "/a" }
+    a.update(.Open(.Folders))
+    a.update(.Accept)
+    a.update(.Beside(0))
+    assert a.go is .None && a.overlay == .Folders
+}
+
+test "recent folders: only the home folder itself becomes ~" {
+    let a = App { home: "/Users/me" }
+    assert a.tilde("/Users/me/x") == "~/x" && a.tilde("/Users/mellow/x") == "/Users/mellow/x"
+}

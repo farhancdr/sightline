@@ -1,0 +1,20 @@
+/// The settings file.
+namespace sightline
+
+test "settings: everything survives saving and loading" {
+    let s = Settings { theme: "dark", vim: true, side_w: 300.0, folders: ["/a", "/b"] }
+    let _ = s.reviewed.insert("k", "1")
+    let t = std.json.decode<Settings>(std.json.encode_pretty(s)) ?? Settings {}
+    assert t.theme == "dark" && t.vim && t.side_w == 300.0 && t.folders == ["/a", "/b"] && t.reviewed.get_view("k") is .Some("1")
+}
+
+test "settings: a broken file is an error, not half the settings" { assert (try std.json.decode<Settings>("{\"theme\":")) is .Err(_) }
+
+test "settings: another window's folder and widths are not taken over" {
+    let s = Settings { root: "/mine", side_w: 200.0, panel: false }
+    s.adopt(Settings { root: "/theirs", side_w: 400.0, theme: "dark", folders: ["/theirs"] })
+    assert s.root == "/mine" && s.side_w == 200.0 && !s.panel
+    assert s.theme == "dark" && s.folders == ["/theirs"]
+}
+
+test "settings: they keep the bundle id's folder" { assert settings_path("/h") == "/h/Library/Application Support/io.github.farhancdr.sightline.blood/settings.json" }

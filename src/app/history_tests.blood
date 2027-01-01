@@ -1,0 +1,52 @@
+/// The commit list and the open commit.
+namespace sightline
+
+priv fn logged() -> App {
+    let a = App { win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\0"), prints: [] })
+    a.update(.SelectRepo(0))
+    a.update(.ShowPanel(.History))
+    a.receive(.Log { repo: 0, skip: 0, of: "", commits: [made("aaaa", "First"), made("bbbb", "Second")], unpushed: ["aaaa"] })
+    a.outbox.clear()
+    a
+}
+
+test "history: arrows walk the commits and stop at the ends" {
+    let a = logged()
+    a.update(.SelectCommit(0))
+    a.update(.Step(true))
+    assert a.commit == .Some(1)
+    a.update(.Step(true))
+    assert a.commit == .Some(1)
+    a.update(.Step(false))
+    a.update(.Step(false))
+    assert a.commit == .Some(0)
+}
+
+test "history: a commit that isn't listed is asked for" {
+    let a = logged()
+    a.update(.ShowCommit("cccc"))
+    assert a.commit is .None && a.outbox.find_index({ j => j is .OneCommit { .. } }) is .Some(_)
+}
+
+test "history: a listed commit opens by its hash" {
+    let a = logged()
+    a.update(.ShowCommit("bbbb"))
+    assert a.commit == .Some(1) && a.outbox.find_index({ j => j is .OneCommit { .. } }) is .None
+}
+
+test "history: following a file opens that file in each commit" {
+    let a = logged()
+    a.update(.HistoryOf("src/b.ts"))
+    a.receive(.Log { repo: 0, skip: 0, of: "src/b.ts", commits: [made("aaaa", "First")], unpushed: [] })
+    a.receive(.Files { sha: "aaaa", files: [CommitFile { code: 'M', path: "src/a.ts" }, CommitFile { code: 'M', path: "src/b.ts" }], body: "First" })
+    assert a.commit_file == .Some(1)
+}
+
+test "history: another repo's answer is ignored" {
+    let a = logged()
+    a.receive(.Log { repo: 7, skip: 0, of: "", commits: [], unpushed: [] })
+    assert a.commits.len() == 2
+}

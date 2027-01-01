@@ -13,6 +13,8 @@ pub fn picker(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
             let repo = match a.repo { .Some(r) => a.repos[r].name(), .None => "This Repo" }
             let hint = if a.overlay == .Folders { "Open a recent folder" } else if !files { "Filter branches" } else if a.pick_here && a.repo.is_some() { "Search files by name in $repo" } else { "Search files by name across all repos" }
             v.field("query", hint, a.query, ui.FieldSpec { h: fixed(32.0), style: field_style(l, mut v, a.query, 13.0) }) { move t => Msg.Query(move t) }
+            // `shortcuts` lie under the shade, which keeps keys from them: esc has to be said again in here.
+            v.key(.Escape, ui.Mods {}, .Dismiss)
             v.on_key(.Down, ui.Mods {}, .MovePick(true))
             v.on_key(.Up, ui.Mods {}, .MovePick(false))
             v.on_key(.Enter, ui.Mods {}, .Accept)

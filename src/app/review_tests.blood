@@ -1,0 +1,41 @@
+/// Review marks.
+namespace sightline
+
+priv fn reviewable() -> App {
+    let a = App { win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\0? a.ts\0? b.ts\0? c.ts\0"), prints: ["1", "2", "3"] })
+    a.update(.SelectRepo(0))
+    a
+}
+
+test "review: marking the selected file moves to the next unmarked one" {
+    let a = reviewable()
+    a.update(.SelectFile(0))
+    a.update(.ToggleReviewed)
+    assert a.sel_path == "b.ts" && a.reviewed_count() == 1
+    a.update(.ToggleReviewed)
+    a.update(.ToggleReviewed)
+    assert a.reviewed_count() == 3
+}
+
+test "review: marking again takes the mark off" {
+    let a = reviewable()
+    a.update(.Review(1))
+    assert a.reviewed_count() == 1
+    a.update(.Review(1))
+    assert a.reviewed_count() == 0
+}
+
+test "review: a mark goes when its file is gone, others stay" {
+    let a = reviewable()
+    a.update(.Review(0))
+    a.update(.Review(1))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\0? b.ts\0"), prints: ["2"] })
+    assert a.reviewed_count() == 1 && a.set.reviewed.len() == 1
+}
+
+test "review: staged and unstaged parts of a file are marked apart" {
+    assert review_key("/w", FileChange { path: "a", area: .Staged, code: 'M' }) != review_key("/w", FileChange { path: "a", area: .Unstaged, code: 'M' })
+}

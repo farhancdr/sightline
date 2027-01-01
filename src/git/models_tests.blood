@@ -1,0 +1,26 @@
+/// Paths, areas and labels.
+namespace sightline
+
+test "paths: name and folder" {
+    assert base_name("a/b/c.ts") == "c.ts" && base_name("c.ts") == "c.ts" && base_name("a/") == ""
+    assert dir_name("a/b/c.ts") == "a/b/" && dir_name("c.ts") == ""
+}
+
+test "status: a file staged and changed again counts once" {
+    let s = Status { files: [FileChange { path: "a", area: .Staged, code: 'M' }, FileChange { path: "a", area: .Unstaged, code: 'M' }] }
+    assert s.changed_count() == 1
+}
+
+test "status: the label without a branch" {
+    assert Status {}.head_label() == "no commits"
+    assert Status { oid: "0123456789" }.head_label() == "detached @ 0123456"
+    assert Status { branch: "main", oid: "01" }.head_label() == "main"
+}
+
+test "order: leading zeros and equal names" {
+    assert natural_cmp("a02", "a2") == .Equal && natural_cmp("a2", "a10") == .Less && natural_cmp("a", "ab") == .Less
+}
+
+test "branches: nothing in, nothing out" { assert parse_branches("").is_empty() }
+
+test "log: nothing in, nothing out" { assert parse_log("").is_empty() && parse_name_status("").is_empty() }

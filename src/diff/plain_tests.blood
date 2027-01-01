@@ -1,0 +1,22 @@
+/// Whole files shown as they are, and languages.
+namespace sightline
+
+test "plain file: one row a line, numbered from 1, without line ends" {
+    let d = plain_doc("one\r\ntwo\n")
+    assert d.rows.len() == 2 && d.rows[1].right.number == 2 && text_of(d.cell_text(d.rows[0].right)) == "one"
+}
+
+test "plain file: binary and empty files say so" {
+    assert plain_doc("a\0b").rows.is_empty() && plain_doc("").rows.is_empty()
+}
+
+test "language: the ending, or the whole name" {
+    assert language_of("/w/a.test.ts") == "ts" && language_of("/w/Makefile") == "Makefile"
+}
+
+test "language: markdown is known by its ending" { assert is_markdown("/w/README.md") && !is_markdown("/w/a.ts") }
+
+test "colors: an unknown language has none" {
+    let d = plain_doc("let a = 1\n")
+    assert highlight(d, "a.xyz").spans.is_empty() && !highlight(d, "a.ts").spans.is_empty()
+}

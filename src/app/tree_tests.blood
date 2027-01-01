@@ -1,0 +1,114 @@
+/// The file explorer: rows, selection, keys and moving.
+namespace sightline
+
+priv fn e(name: str, dir: bool = false) -> Entry { Entry { name: name.clone(), dir } }
+priv fn tree() -> App {
+    let a = App { win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w", rel: "" }]))
+    a.update(.SelectRepo(0))
+    a.update(.ShowPanel(.Files))
+    a.receive(.Dir { path: "/w", entries: [e("src", true), e("a.ts"), e("b.ts")] })
+    a.receive(.Dir { path: "/w/src", entries: [e("in.ts")] })
+    a.outbox.clear()
+    a
+}
+priv fn rows_of(a: App) -> str { std.text.join([a.root_path(a.tree.path(r)) for r in a.tree.rows()], " ") }
+
+test "tree: folders first, then names with numbers in order" {
+    let l: Vec<Entry> = [e("b10.ts"), e("z", true), e("B2.ts"), e("a", true)]
+    sort_entries(mut l)
+    assert std.text.join([x.name.clone() for x in l], " ") == "a z B2.ts b10.ts"
+}
+
+test "tree: an open folder shows what is in it, collapsing hides it" {
+    let a = tree()
+    assert rows_of(a) == "src src/in.ts a.ts b.ts"
+    a.update(.Tree(.Collapse))
+    assert rows_of(a) == "src a.ts b.ts"
+}
+
+test "tree: left closes the folder, or goes up to it" {
+    let a = tree()
+    a.update(.Tree(.Point(1)))
+    a.update(.Tree(.Side(false)))
+    assert a.tree.focus == "/w/src"
+    a.update(.Tree(.Side(false)))
+    assert rows_of(a) == "src a.ts b.ts"
+}
+
+test "tree: shift extends the selection, ⌘ toggles one" {
+    let a = tree()
+    a.update(.Tree(.Press { row: 1, extend: false, toggle: false }))
+    a.update(.Tree(.Press { row: 3, extend: true, toggle: false }))
+    assert a.tree.sel.len() == 3
+    a.update(.Tree(.Press { row: 2, extend: false, toggle: true }))
+    assert a.tree.sel == ["/w/src/in.ts", "/w/b.ts"]
+}
+
+test "tree: a selected folder covers what is in it" {
+    let a = tree()
+    a.tree.sel = ["/w/src", "/w/src/in.ts", "/w/a.ts"]
+    assert a.tree_targets() == ["/w/src", "/w/a.ts"]
+}
+
+test "tree: a drag onto a folder moves the file there" {
+    let a = tree()
+    a.update(.Tree(.Press { row: 2, extend: false, toggle: false }))
+    a.update(.Tree(.DragTo(0)))
+    a.update(.Tree(.Drop))
+    assert a.outbox[0] is .MoveFiles { pairs } && pairs.len() == 1 && pairs[0].0 == "/w/a.ts" && pairs[0].1 == "/w/src/a.ts"
+}
+
+test "tree: a folder can't be moved into itself" {
+    let a = tree()
+    a.update(.Tree(.Press { row: 0, extend: false, toggle: false }))
+    a.update(.Tree(.DragTo(1)))
+    a.update(.Tree(.Drop))
+    assert a.outbox.find_index({ j => j is .MoveFiles { .. } }) is .None
+}
+
+test "tree: tabs follow a folder that moved, and close when it is gone" {
+    let a = tree()
+    a.open_at(Loc { path: "/w/src/in.ts", line: 0 }, false)
+    a.files_moved([("/w/src", "/w/lib")], "")
+    assert a.tabs.paths == ["/w/lib/in.ts"] && a.tabs.active == "/w/lib/in.ts"
+    a.files_moved([("/w/lib", "")], "")
+    assert a.tabs.paths.is_empty()
+}
+
+test "tree: revealing a file opens its folders and selects it" {
+    let a = tree()
+    a.update(.Tree(.Collapse))
+    a.reveal_in_tree("/w/src/in.ts")
+    assert rows_of(a) == "src src/in.ts a.ts b.ts" && a.tree.focus == "/w/src/in.ts"
+}
+
+test "tree: a listing of another repo is ignored" {
+    let a = tree()
+    a.receive(.Dir { path: "/other", entries: [e("x")] })
+    assert rows_of(a) == "src src/in.ts a.ts b.ts"
+}
+
+test "tree: moving to the Trash asks first" {
+    let a = tree()
+    a.update(.Tree(.Point(2)))
+    a.update(.Tree(.Trash))
+    assert a.asking is .Trash(_) && a.outbox.is_empty()
+    a.update(.Confirm)
+    assert a.outbox[0] is .TrashFiles { paths } && paths == ["/w/a.ts"]
+}
+
+test "prompt: a new file goes in the selected folder; paths outside are refused" {
+    let a = tree()
+    a.update(.Tree(.Point(0)))
+    a.update(.Prompt(.NewFile))
+    assert a.query == "src/"
+    a.update(.Query("../x"))
+    a.update(.Accept)
+    assert a.outbox.is_empty() && !a.error.is_empty()
+    a.update(.Prompt(.NewFile))
+    a.update(.Query("src/new.ts"))
+    a.update(.Accept)
+    assert a.outbox[0] is .Create { path, folder } && path == "/w/src/new.ts" && !folder
+}

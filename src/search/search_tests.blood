@@ -1,0 +1,94 @@
+/// Searching: what git is asked, and the panel.
+namespace sightline
+
+priv fn asked(s: SearchSpec) -> str { std.text.join(grep_args(s, false), " ") }
+
+test "search: plain text ignores case unless asked" {
+    assert asked(SearchSpec { text: "a.b" }).contains(" -F -i -e a.b")
+    assert !asked(SearchSpec { text: "a", case: true }).contains(" -i ")
+}
+
+test "search: whole words and expressions" {
+    let s = asked(SearchSpec { text: "a+", word: true, regex: true })
+    assert s.contains(" -P ") && s.contains(" -w ")
+}
+
+test "search: a text that starts with a dash is not an option" { assert asked(SearchSpec { text: "--all" }).contains(" -e --all --") }
+
+test "search: a bare name leaves out files and folders at any depth" {
+    assert asked(SearchSpec { text: "x", exclude: "dist" }).ends_with("-- . :(exclude,glob)**/dist :(exclude,glob)**/dist/**")
+}
+
+test "search: a pattern or a path is taken as it is" {
+    assert asked(SearchSpec { text: "x", include: "*.ts, src/a" }).ends_with("-- :(glob)**/*.ts :(glob)src/a")
+}
+
+test "search: signs in plain text are not an expression" {
+    let .Ok(m) = try search_pattern(SearchSpec { text: "f(x)" }) else { assert false; return }
+    let f = parse_grep(std.bytes.of_str("a.ts\x003\x005\x00  f(x) fx\n"), 0, m)
+    assert f.len() == 1 && f[0].hits[0].line == 3 && f[0].hits[0].col == 5
+    assert f[0].hits[0].text == "f(x) fx" && f[0].hits[0].spans.len() == 1 && f[0].hits[0].spans[0].len == 4
+}
+
+test "search: hits of one file stay together" {
+    let .Ok(m) = try search_pattern(SearchSpec { text: "x" }) else { assert false; return }
+    let f = parse_grep(std.bytes.of_str("a\x001\x001\x00x\na\x002\x001\x00x\nb\x001\x001\x00x\n"), 4, m)
+    assert f.len() == 2 && f[0].hits.len() == 2 && f[1].repo == 4
+}
+
+test "search: a broken expression is refused" { assert (try search_pattern(SearchSpec { text: "(", regex: true })) is .Err(_) }
+
+test "search: ⌘-click looks for the exact name in the same language" {
+    let a = App { repos: [Repo { path: "/w", rel: "" }], repo: .Some(0) }
+    a.update(.Lookup { word: "total" })
+    assert a.panel == .Search && a.find.spec.case && a.find.spec.word && a.find.running
+    assert same_language("a.tsx").contains("*.js") && same_language("a.blood") == "*.blood" && same_language("Makefile") == ""
+}
+
+test "search: an answer to an older search is ignored" {
+    let a = App { repos: [Repo { path: "/w", rel: "" }], repo: .Some(0) }
+    a.find.spec.text = "x"
+    a.update(.Search(.Run))
+    let old = a.find.ticket
+    a.update(.Search(.Case))
+    a.receive(.Found { ticket: old, files: [], total: 9, error: "" })
+    assert a.find.running && a.find.total == 0
+}
+
+test "search: files fold one by one and all at once" {
+    let a = App {}
+    for p in ["a", "b"] { a.find.files.push(FileMatches { repo: 0, path: p.clone(), hits: [Match { line: 1, col: 1, text: "x" }] }) }
+    assert a.find.rows().len() == 4
+    a.update(.Search(.Fold(0)))
+    assert a.find.rows().len() == 3
+    a.update(.Search(.FoldAll))
+    assert a.find.rows().len() == 4
+    a.update(.Search(.FoldAll))
+    assert a.find.rows().len() == 2
+}
+
+priv fn best(paths: [str], q: str) -> str {
+    let x = FileIndex {}
+    for p in paths { x.add(0, "", p) }
+    let h = x.search(q, .None, 5)
+    if h.is_empty() { "" } else { x.path(h[0].entry) }
+}
+
+test "⌘P: a name beats a folder, its start beats its middle" {
+    assert best(["user/index.ts", "src/user.ts"], "user") == "src/user.ts"
+    assert best(["src/superuser.ts", "src/user.ts"], "user") == "src/user.ts"
+}
+
+test "⌘P: letters may be apart, spaces and case don't matter" {
+    assert best(["src/app_view.blood", "src/zebra.ts"], "AV") == "src/app_view.blood"
+    assert best(["src/app_view.blood"], "app view") == "src/app_view.blood"
+    assert best(["src/a.ts"], "xyz") == ""
+}
+
+test "⌘P: one repo only, on request" {
+    let x = FileIndex {}
+    x.add(0, "one", "a.ts")
+    x.add(1, "two", "a.ts")
+    let h = x.search("a.ts", .Some(1), 5)
+    assert h.len() == 1 && x.path(h[0].entry) == "two/a.ts"
+}

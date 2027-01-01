@@ -1,0 +1,107 @@
+/// The list of changes: staging, discarding, stepping and syncing.
+namespace sightline
+
+priv fn mixed() -> App {
+    let a = App { win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }]))
+    let z = "0000000"
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\01 M. N... 100644 100644 100644 $z $z s.ts\01 .M N... 100644 100644 100644 $z $z u.ts\0? new.ts\0"), prints: [] })
+    a.update(.SelectRepo(0))
+    a.outbox.clear()
+    a.acting = false
+    a
+}
+priv fn ix(a: App, path: str) -> u64 { match a.status() { .Some(s) => s.files.find_index({ f => f.path == path }) ?? 99, .None => 99 } }
+
+test "changes: staged ones are listed first" {
+    let a = mixed()
+    let .Some(s) = a.status() else { assert false; return }
+    assert change_rows(s).len() == 5 && changes_height(change_rows(s)) == HEAD_ROW * 2.0 + FILE_ROW * 3.0
+    assert a.sel_path == "s.ts"
+}
+
+test "changes: arrows cross from staged to the rest" {
+    let a = mixed()
+    a.update(.Step(true))
+    assert a.sel_path == "new.ts" && a.sel_area == .Untracked
+    a.update(.Step(true))
+    a.update(.Step(true))
+    assert a.sel_path == "u.ts"
+    a.update(.Step(false))
+    a.update(.Step(false))
+    a.update(.Step(false))
+    assert a.sel_path == "s.ts"
+}
+
+test "changes: staging one file names just that file" {
+    let a = mixed()
+    a.update(.StageFile(ix(a, "u.ts")))
+    assert a.acting && a.outbox.len() == 1
+    assert a.outbox[0] is .Act { act: .Stage(p), .. } && p == ["u.ts"]
+}
+
+test "changes: stage all leaves out what is staged" {
+    let a = mixed()
+    a.update(.StageAll)
+    assert a.outbox[0] is .Act { act: .Stage(p), .. } && p == ["new.ts", "u.ts"]
+}
+
+test "changes: unstage all takes the staged ones" {
+    let a = mixed()
+    a.update(.UnstageAll)
+    assert a.outbox[0] is .Act { act: .Unstage(p), .. } && p == ["s.ts"]
+}
+
+test "changes: a rename is two paths to git" {
+    assert both_paths(FileChange { path: "b", original: "a", area: .Staged, code: 'R' }) == ["a", "b"]
+    assert both_paths(FileChange { path: "b", area: .Staged, code: 'M' }) == ["b"]
+}
+
+test "changes: discarding asks, and no answer discards nothing" {
+    let a = mixed()
+    a.update(.AskDiscard(ix(a, "u.ts")))
+    assert a.overlay == .Ask && a.outbox.is_empty()
+    a.update(.Dismiss)
+    assert a.overlay == .None && a.asking is .None && a.outbox.is_empty()
+}
+
+test "changes: a new file is discarded as untracked" {
+    let a = mixed()
+    a.update(.AskDiscard(ix(a, "new.ts")))
+    a.update(.Confirm)
+    assert a.outbox[0] is .Act { act: .Discard { tracked, untracked }, .. } && tracked.is_empty() && untracked == ["new.ts"]
+}
+
+test "changes: one sync at a time" {
+    let a = mixed()
+    a.update(.Sync(1))
+    assert a.syncing == .Some(1) && a.outbox.len() == 1
+    a.update(.Sync(2))
+    assert a.outbox.len() == 1
+}
+
+test "commit: with ⌘P or the branch list open, ⌘⏎ doesn't commit" {
+    for o in [Overlay.Files, .Branches] {
+        let a = mixed()
+        a.update(.CommitText("message"))
+        a.update(.Open(o))
+        a.outbox.clear()
+        a.update(.Commit)
+        assert a.outbox.is_empty() && !a.acting && a.overlay == o
+    }
+}
+
+test "commit: staged files and a message go to git" {
+    let a = mixed()
+    a.update(.CommitText("message"))
+    a.update(.Commit)
+    assert a.outbox[0] is .Act { act: .Commit { message, hooks, stage }, .. } && message == "message" && hooks && stage.is_empty()
+}
+
+test "commit: a commit without hooks says so" {
+    let a = mixed()
+    a.update(.CommitText("message"))
+    a.update(.CommitNoHooks)
+    assert a.outbox[0] is .Act { act: .Commit { hooks, .. }, .. } && !hooks
+}

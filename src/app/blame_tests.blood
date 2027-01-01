@@ -1,0 +1,21 @@
+/// Line blame, read from git's output.
+namespace sightline
+
+const BLAME: str = "aaaa 1 1 2\nauthor Mira\nauthor-mail <m@x.y>\nauthor-time 100\nsummary First\nfilename a\n\tone\naaaa 2 2\n\ttwo\nbbbb 1 3 1\nauthor Ben\nauthor-mail <b@x.y>\nauthor-time 200\nsummary Second\nfilename a\n\tthree\n"
+
+test "blame: lines point at their commit, details come once" {
+    let b = parse_blame(BLAME, "m@x.y")
+    assert b.lines == [0, 0, 1] && b.commits.len() == 2
+    assert b.commits[0].author == "Mira" && b.commits[1].summary == "Second" && b.commits[1].time == 200
+}
+
+test "blame: your own lines are known by mail" {
+    let b = parse_blame(BLAME, "m@x.y")
+    assert b.commits[0].mine && !b.commits[1].mine
+    assert !parse_blame(BLAME, "").commits[0].mine
+}
+
+test "blame: ages read like words" {
+    assert ago(5) == "just now" && ago(60) == "1 minute ago" && ago(7200) == "2 hours ago"
+    assert ago(86400) == "1 day ago" && ago(2592000 * 3) == "3 months ago" && ago(31536000 * 2) == "2 years ago"
+}

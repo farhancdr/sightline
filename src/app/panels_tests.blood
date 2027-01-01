@@ -1,0 +1,70 @@
+/// Panels, switches and the small rules about them.
+namespace sightline
+
+test "panels: scrolling stops at both ends" {
+    assert clamp_scroll(-5.0, 100.0, 40.0) == 0.0 && clamp_scroll(30.0, 100.0, 40.0) == 30.0 && clamp_scroll(99.0, 100.0, 40.0) == 60.0
+    assert clamp_scroll(10.0, 30.0, 40.0) == 0.0
+}
+
+test "panels: a row is scrolled into view no more than needed" {
+    assert in_view(0.0, 20.0, 10.0, 50.0) == 0.0
+    assert in_view(0.0, 60.0, 10.0, 50.0) == 20.0
+    assert in_view(40.0, 20.0, 10.0, 50.0) == 20.0
+}
+
+test "panels: the title is the repo, else the folder" {
+    let a = App {}
+    assert a.window_title() == "Sightline"
+    a.root = "/w/work"
+    assert a.window_title() == "work"
+    a.repos = [Repo { path: "/w/work/api", rel: "api" }]
+    a.repo = .Some(0)
+    assert a.window_title() == "api"
+}
+
+test "panels: the theme goes round" {
+    let a = App {}
+    let seen: Vec<str> = []
+    for _ in 0..3u64 { a.update(.Theme); seen.push(a.set.theme.clone()) }
+    assert seen == ["light", "dark", "system"]
+}
+
+test "panels: a shortcut to a hidden part shows it" {
+    let a = App {}
+    a.set.sidebar = false
+    a.update(.FocusOn(.Filter))
+    assert a.set.sidebar && a.focus == .Filter
+    a.update(.FocusOn(.Terminal))
+    assert a.set.terminal
+}
+
+test "panels: hiding the terminal gives the keyboard back to the editor" {
+    let a = App {}
+    a.update(.ToggleTerminal)
+    assert a.set.terminal && a.focus == .Terminal
+    a.update(.ToggleTerminal)
+    assert !a.set.terminal && a.focus == .Editor
+}
+
+test "panels: a note disappears by itself" {
+    let a = App {}
+    a.update(.CopyText("x"))
+    assert a.notice == "Copied x" && a.clip == .Some("x")
+    for _ in 0..3u64 { a.update(.Settle) }
+    assert a.notice == ""
+}
+
+test "panels: an error stays until it is dismissed" {
+    let a = App {}
+    a.receive(.Failed("no network"))
+    a.update(.Settle)
+    assert a.error == "no network"
+    a.update(.DismissError)
+    assert a.error == ""
+}
+
+test "panels: cancelling the folder dialog keeps the folder" {
+    let a = App { root: "/w" }
+    a.receive(.Root(""))
+    assert a.root == "/w"
+}

@@ -128,3 +128,24 @@ test "recent folders: words match name or path, and one can be taken off the lis
     // Settings written before there was a list still load.
     assert (std.json.decode<Settings>("{\"root\":\"/w\"}") ?? Settings {}).root == "/w"
 }
+
+test "esc closes every list and question, with or without the keyboard in its field" {
+    let stuck: Vec<str> = []
+    for typing in [false, true] {
+        for o in [Overlay.Files, .Branches, .Folders, .Prompt, .Ask] {
+            if typing && o == .Ask { continue }
+            let a = App { root: "/w", win_w: 1360.0, win_h: 860.0 }
+            a.set.folders = ["/w", "/x"]
+            a.repos = [Repo { path: "/w", rel: "" }]
+            a.repo = .Some(0)
+            if o == .Ask { a.ask(.DiscardAll) } else if o == .Prompt { a.ask_text(.NewFile) } else { a.update(.Open(o)) }
+            let w = ui.Scene.open<Msg>(1024, 1360.0, 860.0)
+            paint(a, mut w)
+            if typing { w.input_with(mut a, .Focus { id: ui.key("root").child("shade").child("card").child("query") }, draw, told); paint(a, mut w); assert !w.focused().is_none() }
+            assert a.overlay == o
+            w.input_with(mut a, .Key { key: .Escape }, draw, told)
+            if a.overlay != .None { stuck.push("${match o { .Files => "files", .Branches => "branches", .Folders => "folders", .Prompt => "prompt", _ => "ask" }} $typing") }
+        }
+    }
+    assert stuck.is_empty()
+}

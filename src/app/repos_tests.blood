@@ -1,0 +1,91 @@
+/// The repo list: filter, order and stepping through it.
+namespace sightline
+
+priv fn listed(a: App) -> str {
+    std.text.join([match r { .Head(h) => "[$h]", .Item(i) => a.repos[i].name() } for r in a.side_rows()], " ")
+}
+
+priv fn grouped() -> App {
+    let a = App { win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/solo", rel: "solo" }, Repo { path: "/w/core/api", rel: "core/api" }, Repo { path: "/w/core/web", rel: "core/web" }]))
+    a.receive(.Status { repo: 0, status: parse_status("# branch.head main\0"), prints: [] })
+    a.receive(.Status { repo: 1, status: parse_status("# branch.head login\0? a.ts\0? b.ts\0"), prints: [] })
+    a.receive(.Status { repo: 2, status: parse_status("# branch.head main\0? a.ts\0"), prints: [] })
+    a.repo = .None
+    a
+}
+
+test "repos: folders are headings, root repos come under ROOT" { assert listed(grouped()) == "[ROOT] solo [CORE] api web" }
+
+test "repos: the filter matches path and branch, in any case" {
+    let a = grouped()
+    a.update(.RepoFilter("CORE/w"))
+    assert listed(a) == "[CORE] web"
+    a.update(.RepoFilter("login"))
+    assert listed(a) == "[CORE] api"
+    a.update(.RepoFilter("nothing"))
+    assert listed(a) == ""
+}
+
+test "repos: only changed ones, on request" {
+    let a = grouped()
+    a.update(.ToggleOnlyChanged)
+    assert listed(a) == "[CORE] api web" && a.set_dirty
+}
+
+test "repos: most changes first, without headings" {
+    let a = grouped()
+    a.update(.SetSort("changes"))
+    assert listed(a) == "api web solo"
+}
+
+test "repos: recent and most opened follow what was opened" {
+    let a = grouped()
+    let _ = a.set.opened.insert("/w/core/web", 20)
+    let _ = a.set.opened.insert("/w/solo", 10)
+    let _ = a.set.counts.insert("/w/solo", 5)
+    let _ = a.set.counts.insert("/w/core/web", 1)
+    a.set.sort = "recent"
+    assert listed(a) == "web solo api"
+    a.set.sort = "opened"
+    assert listed(a) == "solo web api"
+}
+
+test "repos: return in the filter opens the first match" {
+    let a = grouped()
+    a.update(.RepoFilter("web"))
+    a.update(.FirstRepo)
+    assert a.repo == .Some(2) && a.focus == .Repos
+    a.update(.LeaveFilter)
+    assert a.repo_filter == ""
+}
+
+test "repos: arrows step over headings and stop at the ends" {
+    let a = grouped()
+    a.update(.PickRepo(0))
+    a.update(.Step(false))
+    assert a.repo == .Some(0)
+    a.update(.Step(true))
+    assert a.repo == .Some(1)
+    a.update(.Step(true))
+    a.update(.Step(true))
+    assert a.repo == .Some(2)
+}
+
+test "repos: opening one counts it and keeps the other's draft message" {
+    let a = grouped()
+    a.now = 77
+    a.update(.SelectRepo(1))
+    a.update(.CommitText("half done"))
+    a.update(.SelectRepo(2))
+    assert a.message == "" && a.set.opened.get_view("/w/core/web") is .Some(77)
+    a.update(.SelectRepo(1))
+    assert a.message == "half done" && a.set.counts.get_view("/w/core/api") is .Some(2)
+}
+
+test "repos: the deepest repo owns a file" {
+    let a = App { repos: [Repo { path: "/w", rel: "" }, Repo { path: "/w/in", rel: "in" }] }
+    assert a.repo_of("/w/a.ts") == .Some(0) && a.repo_of("/w/in/a.ts") == .Some(1)
+    assert a.repo_of("/w/inner/a.ts") == .Some(0) && a.repo_of("/x/a.ts") is .None
+}

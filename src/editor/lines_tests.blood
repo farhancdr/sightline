@@ -1,0 +1,111 @@
+/// Lines, words, boxes and the commit message box.
+namespace sightline
+
+test "editor: selected lines leave out one that is only touched at its start" {
+    let e = ed("one\ntwo\nthree")
+    e.select(Sel { anchor: 0, caret: 8 })
+    assert e.line_block(e.main()) == (0, 1)
+    e.select(Sel { anchor: 0, caret: 9 })
+    assert e.line_block(e.main()) == (0, 2)
+}
+
+test "editor: ⌘L takes the line, then the next" {
+    let e = ed("one\ntwo\nthree", 1)
+    e.select_line()
+    assert e.main().lo() == 0 && e.main().hi() == 4
+    e.select_line()
+    assert e.main().hi() == 8
+}
+
+test "editor: the first line doesn't move up, the last not down" {
+    let e = ed("one\ntwo", 1)
+    e.move_lines(false)
+    assert txt(e) == "one\ntwo" && !e.dirty
+    e.select(Sel.at(5))
+    e.move_lines(true)
+    assert txt(e) == "one\ntwo"
+}
+
+test "editor: the comment sign fits the language" {
+    assert comment_token("a.blood") == "//" && comment_token("a.py") == "#" && comment_token("Makefile") == "#"
+    assert comment_token("a.sql") == "--" && comment_token("a.txt") == ""
+}
+
+test "editor: a file without comments is left alone" {
+    let e = Edit.open("/w/a.json", "{}")
+    e.toggle_comment()
+    assert txt(e) == "{}" && !e.dirty
+}
+
+test "editor: indentation follows the file" {
+    assert ed("a\n  b").indent_unit() == "  " && ed("a\n    b").indent_unit() == "    " && ed("a\n\tb").indent_unit() == "\t"
+}
+
+test "editor: outdent takes what is there" {
+    let e = ed("    a\n  b\nc")
+    e.select(Sel { anchor: 0, caret: 11 })
+    e.indent(true)
+    assert txt(e) == "  a\nb\nc"
+}
+
+test "editor: ⌥-click adds a caret, again removes it, never the last" {
+    let e = ed("abcdef", 1)
+    e.toggle_caret(4)
+    assert carets(e) == "1 4"
+    e.toggle_caret(4)
+    assert carets(e) == "1"
+    e.toggle_caret(1)
+    assert carets(e) == "1"
+}
+
+test "editor: ⌥-drag selects a column, short lines to their end" {
+    let e = ed("abcd\nab\nabcd")
+    e.select_box(0, 1, 2, 3)
+    assert e.sels.len() == 3 && e.sels[1].hi() - e.sels[1].lo() == 1
+    e.insert("-")
+    assert txt(e) == "a-d\na-\na-d"
+}
+
+test "editor: double click takes a word with its underscore" {
+    let e = ed("let my_name = 1")
+    let .Some(w) = e.word_at(6) else { assert false; return }
+    assert w.lo() == 4 && w.hi() == 11
+}
+
+test "editor: an empty file can be typed in" {
+    let e = ed("")
+    e.insert("a")
+    assert txt(e) == "a" && e.lines.len() == 1
+}
+
+test "message box: long lines wrap after a space, words stay whole" {
+    let e = Edit.open("", "aaa bbb ccc")
+    assert note_rows(e, 8) == [(0, 8), (8, 11)]
+}
+
+test "message box: a word wider than the box is cut" { assert note_rows(Edit.open("", "abcdefgh"), 3) == [(0, 3), (3, 6), (6, 8)] }
+
+test "message box: it grows from two lines to eight" {
+    let a = App {}
+    let small = a.note_h()
+    a.set_message("a\nb\nc")
+    assert a.note_h() == small + NOTE_ROW
+    a.set_message("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11")
+    assert a.note_h() == small + NOTE_ROW * 6.0
+}
+
+test "message box: typing, a new line and undo change the message" {
+    let a = App {}
+    a.update(.Note(.Type("a")))
+    a.update(.Note(.Newline))
+    a.update(.Note(.Type("b")))
+    assert a.message == "a\nb"
+    a.update(.Note(.Undo))
+    assert a.message != "a\nb"
+}
+
+test "find: n of m goes round" {
+    let e = ed("x a x a x")
+    assert e.find_all("x", false).len() == 3 && e.find_all("", false).is_empty()
+    assert e.find_all("X", true).is_empty() && e.find_all("X", false).len() == 3
+}

@@ -1,0 +1,55 @@
+/// Back and forward, references and paths.
+namespace sightline
+
+priv fn two_files() -> App {
+    let a = App { win_h: 860.0 }
+    a.start("/w")
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }]))
+    a.update(.SelectRepo(0))
+    for f in ["a.ts", "b.ts"] {
+        a.open_at(Loc { path: "/w/api/$f", line: 0 }, false)
+        a.receive(.Raw { path: "/w/api/$f", raw: std.bytes.of_str("one\ntwo\nthree\n"), ok: true })
+    }
+    a
+}
+
+test "navigation: back and forward return to the same file and line" {
+    let a = two_files()
+    a.open_at(Loc { path: "/w/api/a.ts", line: 3 }, false)
+    a.update(.Travel(false))
+    assert a.tabs.active == "/w/api/b.ts"
+    a.update(.Travel(true))
+    assert a.tabs.active == "/w/api/a.ts" && (a.here() ?? Loc { path: "" }).line == 3
+}
+
+test "navigation: nothing to go back to changes nothing" {
+    let a = App {}
+    a.update(.Travel(false))
+    a.update(.Travel(true))
+    assert a.trail.is_empty()
+}
+
+test "navigation: paths are shown inside the folder, and inside the repo" {
+    let a = two_files()
+    assert a.root_path("/w/api/a.ts") == "api/a.ts" && a.short_path("/w/api/a.ts") == "a.ts"
+    assert a.root_path("/x/a.ts") == "/x/a.ts" && a.short_path("/x/a.ts") == "/x/a.ts"
+}
+
+test "navigation: a reference names a line, or a range" {
+    assert reference("a.ts", 3, 3) == "a.ts:3" && reference("a.ts", 3, 9) == "a.ts:3-9"
+}
+
+test "navigation: ⇧⌘C copies the caret's line" {
+    let a = two_files()
+    a.open_at(Loc { path: "/w/api/b.ts", line: 2 }, false)
+    a.update(.CopyRef)
+    assert a.clip == .Some("api/b.ts:2")
+}
+
+test "tabs: ⌃Tab goes round" {
+    let a = two_files()
+    a.update(.CycleTab(true))
+    assert a.tabs.active == "/w/api/a.ts"
+    a.update(.CycleTab(false))
+    assert a.tabs.active == "/w/api/b.ts"
+}
