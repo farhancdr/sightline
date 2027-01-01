@@ -86,13 +86,14 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .CopyRef => a.copy_reference()
         .Term(c) => a.term_cmd(move c)
         .Md(c) => a.md_cmd(c)
+        .Table(c) => a.table_cmd(c)
         .Released => a.pressing = false
         .Travel(f) => a.travel(f)
         .ToggleReviewed => a.toggle_reviewed()
         .Theme => { a.set.theme = match a.set.theme { "system" => "light", "light" => "dark", _ => "system" }; a.set_dirty = true }
         .ToggleBlame => { a.set.blame = !a.set.blame; a.set_dirty = true; a.blame_due = true }
         .ToggleVim => { a.set.vim = !a.set.vim; a.set_dirty = true; a.vim = Vim {}; if a.active_ix() is .Some(i) { a.edits[i].collapse() } }
-        .TogglePreview => { if a.tab_diff { a.show_tab(); a.set.preview = true } else { a.set.preview = !a.set.preview }; a.set_dirty = true }
+        .TogglePreview => a.toggle_look()
         .ToggleSide => { a.set.sidebar = !a.set.sidebar; a.set_dirty = true }
         .TogglePanel => { a.set.panel = !a.set.panel; a.set_dirty = true }
         .ToggleTerminal => { a.set.terminal = !a.set.terminal; a.set_dirty = true; a.focus = if a.set.terminal { .Terminal } else { .Editor } }

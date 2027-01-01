@@ -12,6 +12,8 @@ pub struct Settings {
     pub blame: bool = true
     pub vim: bool = false
     pub preview: bool = false
+    /// SVG and CSV files show their text, not the picture or table.
+    pub source: bool = false
     pub sidebar: bool = true
     pub panel: bool = true
     pub terminal: bool = false

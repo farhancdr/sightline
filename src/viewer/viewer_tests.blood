@@ -1,0 +1,170 @@
+/// Pictures, PDFs and tables: what opens as what, where things are placed, and reading CSV.
+namespace sightline
+
+priv fn viewing(path: str, text: str) -> App {
+    let a = App { win_w: 1400.0, win_h: 900.0, root: "/w", repos: [Repo { path: "/w", rel: "" }], repo: .Some(0) }
+    a.set.terminal = false
+    a.open_at(Loc { path: path.clone() }, false)
+    a.got_raw(path, std.bytes.of_str(text), true)
+    a.outbox.clear()
+    a
+}
+
+priv fn bytes_in(t: str) -> Vec<u8> { std.bytes.of_str(t) }
+
+test "viewer: the ending says how a file opens, in any case" {
+    assert look_of("/w/A.PNG") == .Picture && look_of("/w/a.svg") == .Vector && look_of("/w/a.Pdf") == .Pdf && look_of("/w/a.tsv") == .Table
+    assert look_of("/w/a.ts") == .Text
+}
+
+test "viewer: pictures and PDFs open without their bytes, and can't be edited" {
+    let a = viewing("/w/a.png", "120 99")
+    assert a.look() == .Picture && a.edits[0].read_only && a.edits[0].text.is_empty() && a.edits[0].message.is_empty()
+}
+
+test "viewer: only a new size or date loads a picture again" {
+    let a = viewing("/w/a.png", "120 99")
+    a.got_raw("/w/a.png", bytes_in("120 99"), true)
+    assert a.edits[0].rev == 0
+    a.got_raw("/w/a.png", bytes_in("121 99"), true)
+    assert a.edits[0].rev == 1
+}
+
+test "viewer: tables and SVGs switch to their source and back, Markdown has its own switch" {
+    let a = viewing("/w/a.csv", "a,b\n1,2\n")
+    assert a.look() == .Table
+    a.update(.TogglePreview)
+    assert a.look() == .Text && a.set.source && !a.set.preview
+    a.update(.TogglePreview)
+    assert a.look() == .Table
+}
+
+test "viewer: where a worker finds a picture" {
+    assert picture_from(view_key("/w/a|b.png", 3)) == "/w/a|b.png"
+    assert picture_from(view_key("/w/a.svg", 0)) == "svg:/w/a.svg"
+    assert picture_from("pdf|2|7|896|/w/a|b.pdf") == "pdf:7:896:/w/a|b.pdf"
+    assert picture_from("/w/a.png") == "/w/a.png" && picture_from("https://a.b/c.png") == "https://a.b/c.png"
+}
+
+priv fn shown(w: f32, h: f32) -> MdPic {
+    let g = picture_page("/w/a.png", 0, [Pic { key: view_key("/w/a.png", 0), id: ui.ImageId { raw: 1u32 }, w, h }], 864.0, 664.0, false)
+    g.pics[0].clone()
+}
+
+test "viewer: a small picture keeps its size, in the middle" {
+    let p = shown(100.0, 50.0)
+    assert p.w == 100.0 && p.h == 50.0 && p.x == 382.0 && p.y == 307.0
+}
+
+test "viewer: a large picture fits, a very long one fills the width" {
+    let p = shown(1600.0, 1200.0)
+    assert p.w == 800.0 && p.h == 600.0
+    let long = shown(800.0, 8000.0)
+    assert long.w == 800.0 && long.y == 32.0
+}
+
+test "viewer: a picture that can't be read says so" {
+    let g = picture_page("/w/a.png", 0, [Pic { key: view_key("/w/a.png", 0), failed: true }], 864.0, 664.0, false)
+    assert g.pics.is_empty() && g.runs.len() == 1
+}
+
+priv fn ten_pages() -> Pdf {
+    let p = Pdf { path: "/w/a.pdf" }
+    for _ in 0..10u64 { p.sizes.push(600.0); p.sizes.push(800.0) }
+    p
+}
+
+test "viewer: only the PDF pages near the view are drawn" {
+    let top = pdf_page(ten_pages(), [], 1000.0, 700.0, 0.0, false)
+    assert top.used.len() == 1 && top.used[0] == "pdf|0|0|1024|/w/a.pdf"
+    let mid = pdf_page(ten_pages(), [], 1000.0, 700.0, top.tops[5], false)
+    assert mid.used.len() >= 2 && mid.used.len() <= 3
+    assert top.h == mid.h && top.h > 10000.0
+}
+
+test "viewer: the bar names the page in the middle" {
+    let a = viewing("/w/a.pdf", "1 1")
+    a.ask_pdf()
+    assert a.outbox[0] is .PdfPages { .. }
+    a.got_pdf("/w/a.pdf", 0, ten_pages().sizes.clone(), "")
+    a.set_page(pdf_page(a.pdf, [], a.detail_w(), a.editor_h(), 0.0, false))
+    assert a.look_note() == "Page 1 of 10"
+    a.md_cmd(.To(true))
+    assert a.look_note() == "Page 10 of 10" && a.pdf_moved()
+}
+
+test "viewer: an answer about an older PDF is dropped" {
+    let a = viewing("/w/a.pdf", "1 1")
+    a.ask_pdf()
+    a.got_pdf("/w/b.pdf", 0, [1.0, 1.0], "")
+    assert a.pdf.count() == 0
+}
+
+test "table: quotes hold separators, line breaks and quotes" {
+    let text = "name,note\r\n\"Doe, J\",\"two\nlines\"\r\nx,\"say \"\"hi\"\"\"\r\n"
+    let t = read_table("/a.csv", 0, std.bytes.of_str(text))
+    assert t.starts.len() == 3 && t.cols == 2
+    assert t.cell(std.bytes.of_str(text), 0, 1) == "note"
+    assert t.cell(std.bytes.of_str(text), 1, 0) == "Doe, J" && t.cell(std.bytes.of_str(text), 1, 1) == "two\nlines"
+    assert t.cell(std.bytes.of_str(text), 2, 1) == "say \"hi\""
+}
+
+test "table: short and long records, and no line break at the end" {
+    let text = "a,b,c\n1\n1,2,3,4"
+    let t = read_table("/a.csv", 0, std.bytes.of_str(text))
+    assert t.starts.len() == 3 && t.cols == 4
+    assert t.cell(std.bytes.of_str(text), 1, 2) == "" && t.cell(std.bytes.of_str(text), 2, 3) == "4"
+}
+
+test "table: semicolons and tabs separate too" {
+    assert separator(std.bytes.of_str("a;b;c,d\n"), "/a.csv") == ';'
+    assert separator(std.bytes.of_str("a\tb\n"), "/a.csv") == '\t'
+    assert separator(std.bytes.of_str("a,b,c\td\n"), "/a.tsv") == '\t'
+}
+
+test "table: columns of numbers stand on the right" {
+    let t = read_table("/a.csv", 0, std.bytes.of_str("id,name,empty\n1,x,\n-2.5,3,\n"))
+    assert t.number[0] && !t.number[1] && !t.number[2]
+}
+
+test "table: an empty file has no rows" { assert read_table("/a.csv", 0, []).starts.is_empty() }
+
+test "table: keys move the picked cell, scroll it into view, and stop at the ends" {
+    let text = "a,b\n"
+    for i in 0..200u64 { text.push("$i,x\n") }
+    let a = viewing("/w/a.csv", text)
+    assert a.sort_table() && !a.sort_table()
+    a.table_cmd(.Pick { row: 1, col: 0 })
+    a.table_cmd(.Move { down: 99, right: 5 })
+    assert a.table.row == 100 && a.table.col == 1 && a.table.y > 0.0
+    a.table_cmd(.Ends(true))
+    assert a.table.row == 200
+    a.table_cmd(.Move { down: 1, right: 0 })
+    assert a.table.row == 200
+    a.table_cmd(.Move { down: 0, right: -1 })
+    a.table_cmd(.Copy)
+    assert a.clip == .Some("199")
+}
+
+test "table: an edit reads it again and keeps the place" {
+    let text = "a\n"
+    for i in 0..200u64 { text.push("$i\n") }
+    let a = viewing("/w/a.csv", text)
+    let _ = a.sort_table()
+    a.table_cmd(.Scroll { dx: 0.0, dy: 500.0 })
+    text.push("new\n")
+    a.got_raw("/w/a.csv", bytes_in(text), true)
+    assert a.sort_table() && a.table.y == 500.0 && a.table.starts.len() == 202
+}
+
+test "table: the bar counts rows and columns" {
+    let a = viewing("/w/a.csv", "a,b\n1,2\n")
+    let _ = a.sort_table()
+    assert a.look_note() == "1 row, 2 columns"
+}
+
+test "viewer: saving never writes a picture" {
+    let a = viewing("/w/a.png", "120 99")
+    a.save()
+    assert a.outbox.is_empty()
+}

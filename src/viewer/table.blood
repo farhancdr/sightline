@@ -1,0 +1,193 @@
+/// CSV and TSV files as a table. Only where each record starts is kept; the cells on screen are read from the file's text.
+namespace sightline
+
+pub const CELL_H: f32 = 24.0
+priv const SAMPLE: u64 = 500
+priv const MOST_COLS: u64 = 2000
+
+pub struct Table {
+    pub path: str = ""
+    pub rev: u64 = 0
+    pub sep: u8 = ','
+    /// Where each record starts in the text. The first one is the header.
+    pub starts: Vec<u64> = []
+    pub cols: u64 = 0
+    /// In characters, from the first records.
+    pub wide: Vec<u64> = []
+    /// Columns of numbers stand on the right.
+    pub number: Vec<bool> = []
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// The picked cell; record 0 is the header.
+    pub row: u64 = 0
+    pub col: u64 = 0
+    pub picked: bool = false
+}
+
+pub enum TableCmd { Scroll { dx: f32, dy: f32 }, Pick { row: u64, col: u64 }, Move { down: i64, right: i64 }, Ends(bool), Copy, Drop }
+
+/// The character between cells: a tab in `.tsv`, else what the first line has most of.
+pub fn separator(text: [u8], path: str) -> u8 {
+    if std.text.ascii_lower_str(path).ends_with(".tsv") { return '\t' }
+    let best: u8 = ','
+    let most: u64 = 0
+    let marks: Vec<u8> = [',', ';', '\t', '|']
+    for c in marks {
+        let n: u64 = 0
+        let quoted = false
+        for i in 0..std.num.min(text.len(), 20_000) {
+            if text[i] == '"' { quoted = !quoted } else if text[i] == '\n' && !quoted { break } else if text[i] == c && !quoted { n += 1 }
+        }
+        if n > most { most = n; best = c }
+    }
+    best
+}
+
+/// Where the cell that starts at `at` ends: at its separator, its line break, or the end of the text.
+priv fn cell_end(text: [u8], at: u64, sep: u8) -> u64 {
+    let i = at
+    if i < text.len() && text[i] == '"' {
+        i += 1
+        while i < text.len() { if text[i] == '"' { if i + 1 < text.len() && text[i + 1] == '"' { i += 2; continue }; i += 1; break }; i += 1 }
+    }
+    while i < text.len() && text[i] != sep && text[i] != '\n' { i += 1 }
+    i
+}
+
+priv fn cell_text(text: [u8], from: u64, to: u64) -> str {
+    let end = if to > from && text[to - 1] == '\r' { to - 1 } else { to }
+    if from >= end || text[from] != '"' { return text_of(text[from..end]) }
+    let out: Vec<u8> = []
+    let i = from + 1
+    while i < end {
+        if text[i] == '"' { if i + 1 < end && text[i + 1] == '"' { out.push('"'); i += 2; continue }; i += 1; continue }
+        out.push(text[i])
+        i += 1
+    }
+    text_of(out)
+}
+
+/// The cells `from..to` of the record that starts at `at`.
+pub fn cells_of(text: [u8], at: u64, sep: u8, from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = at
+    let n: u64 = 0
+    while n < to {
+        let end = cell_end(text, i, sep)
+        if n >= from { out.push(cell_text(text, i, end)) }
+        if end >= text.len() || text[end] == '\n' { break }
+        i = end + 1
+        n += 1
+    }
+    out
+}
+
+priv fn is_number(t: str) -> bool {
+    let digits = false
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c >= '0' && c <= '9' { digits = true } else if !(c == '.' || c == ',' || c == '-' || c == '+' || c == '%' || c == 'e' || c == 'E' || c == ' ') { return false }
+    }
+    digits
+}
+
+pub fn letters(t: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.len() { if t.byte(i) & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+pub fn read_table(path: str, rev: u64, text: [u8]) -> Table {
+    let t = Table { path: path.clone(), rev, sep: separator(text, path) }
+    // Excel marks its files with these three bytes.
+    let at: u64 = if text.len() >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF { 3 } else { 0 }
+    while at < text.len() {
+        t.starts.push(at)
+        let n: u64 = 1
+        loop {
+            at = cell_end(text, at, t.sep)
+            if at >= text.len() || text[at] == '\n' { at += 1; break }
+            at += 1
+            n += 1
+        }
+        t.cols = std.num.max(t.cols, std.num.min(n, MOST_COLS))
+    }
+    let filled: Vec<bool> = []
+    for _ in 0..t.cols { t.wide.push(4); t.number.push(true); filled.push(false) }
+    for r in 0..std.num.min(t.starts.len(), SAMPLE) {
+        let cells = cells_of(text, t.starts[r], t.sep, 0, t.cols)
+        for c in 0..cells.len() {
+            t.wide[c] = std.num.max(t.wide[c], std.num.min(letters(cells[c]), 48))
+            if r > 0 && !cells[c].is_empty() { filled[c] = true; if !is_number(cells[c]) { t.number[c] = false } }
+        }
+    }
+    for c in 0..t.cols { if !filled[c] { t.number[c] = false } }
+    t
+}
+
+pub fn Table.cell(t: Table, text: [u8], row: u64, col: u64) -> str {
+    if row >= t.starts.len() { return "" }
+    let got = cells_of(text, t.starts[row], t.sep, col, col + 1)
+    if got.is_empty() { "" } else { got[0].clone() }
+}
+
+pub fn Table.col_w(t: Table, col: u64, cw: f32) -> f32 { t.wide[col].to_f32() * cw + 20.0 }
+
+pub fn Table.width(t: Table, cw: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in 0..t.cols { w += t.col_w(c, cw) }
+    w
+}
+
+/// Room for the row numbers.
+pub fn Table.side(t: Table, cw: f32) -> f32 { letters("${t.starts.len()}").to_f32() * cw + 20.0 }
+
+/// Reads the table again after the file was opened or changed. True when it did.
+pub fn App.sort_table(mut a: App) -> bool {
+    let .Some(i) = a.active_ix() else { return false }
+    if a.look() != .Table || (a.table.path == a.edits[i].path && a.table.rev == a.edits[i].rev) { return false }
+    let t = read_table(a.edits[i].path, a.edits[i].rev, a.edits[i].text)
+    if a.table.path == t.path { t.x = a.table.x; t.y = a.table.y; t.row = a.table.row; t.col = a.table.col; t.picked = a.table.picked && t.row < t.starts.len() && t.col < t.cols }
+    a.table = move t
+    a.table_cmd(.Scroll { dx: 0.0, dy: 0.0 })
+    true
+}
+
+/// The height of the rows under the header, over the line with the picked cell.
+pub fn App.table_h(a: App) -> f32 { std.f32.max(a.editor_h() - CELL_H - (if a.table.picked { CELL_H } else { 0.0 }), CELL_H) }
+
+pub fn App.table_cmd(mut a: App, c: TableCmd) {
+    let .Some(i) = a.active_ix() else { return }
+    let t = std.mem.replace(mut a.table, Table {})
+    let cw = a.table_cw
+    let rows = std.num.max(t.starts.len(), 1) - 1
+    match c {
+        .Scroll { dx, dy } => { t.x += dx; t.y += dy }
+        .Pick { row, col } => if row < t.starts.len() && col < t.cols { t.row = row; t.col = col; t.picked = true; a.focus = .Editor }
+        .Move { down, right } => {
+            if !t.picked { t.y += down.to_f32() * CELL_H; t.x += right.to_f32() * 60.0 }
+            else {
+                t.row = std.num.min(std.num.max(t.row.to_i64() + down, 0), rows.to_i64()).to_u64()
+                t.col = std.num.min(std.num.max(t.col.to_i64() + right, 0), t.cols.to_i64() - 1).to_u64()
+            }
+        }
+        .Ends(last) => { t.y = if last { rows.to_f32() * CELL_H } else { 0.0 }; if t.picked { t.row = if last { rows } else { std.num.min(rows, 1) } } }
+        .Copy => if t.picked { a.clip = .Some(t.cell(a.edits[i].text, t.row, t.col)); a.say("Copied the cell") }
+        .Drop => t.picked = false
+    }
+    let view = std.f32.max(a.editor_h() - CELL_H - (if t.picked { CELL_H } else { 0.0 }), CELL_H)
+    let room = std.f32.max(a.detail_w() - t.side(cw), 40.0)
+    // The picked cell stays on screen when keys move it.
+    if c is .Move { .. } | .Ends(_) && t.picked {
+        if t.row > 0 {
+            let top = (t.row - 1).to_f32() * CELL_H
+            t.y = std.f32.min(std.f32.max(t.y, top + CELL_H - view), top)
+        }
+        let left: f32 = 0.0
+        for k in 0..t.col { left += t.col_w(k, cw) }
+        t.x = std.f32.min(std.f32.max(t.x, left + t.col_w(t.col, cw) - room), left)
+    }
+    t.y = clamp_scroll(t.y, rows.to_f32() * CELL_H, view)
+    t.x = clamp_scroll(t.x, t.width(cw) + 24.0, room)
+    a.table = move t
+}

@@ -20,7 +20,7 @@ pub fn App.sort_pictures(mut a: App) {
         if a.pics.find_index({ p => p.key == key }) is .Some(_) { continue }
         let diagram = key.starts_with("mermaid|")
         a.pics.push(Pic { key: key.clone(), asked: !diagram })
-        if !diagram { a.send(.Picture { key: key.clone(), from: key.clone() }) }
+        if !diagram { a.send(.Picture { key: key.clone(), from: picture_from(key) }) }
     }
 }
 

@@ -50,6 +50,7 @@ pub enum Msg {
     Travel(bool)
     Released
     Md(MdCmd)
+    Table(TableCmd)
     Term(TermCmd)
     ToggleReviewed
     Theme
@@ -167,8 +168,9 @@ pub enum Job {
     Log { repo: u64, path: str, skip: u64, of: str }
     CommitFiles { path: str, commit: Commit }
     OneCommit { repo: u64, path: str, sha: str }
-    /// Reads a picture for the Markdown preview. `from` is where it is: a path, an address or `diagram:<ticket>`.
+    /// Reads a picture. `from` is where it is: a path, an address, `diagram:<ticket>`, `svg:<path>` or `pdf:<page>:<width>:<path>`.
     Picture { key: str, from: str }
+    PdfPages { path: str, rev: u64 }
     Branches { path: str }
     Index { repos: Vec<Repo> }
     Act { repo: u64, path: str, act: Act, path_env: str }
@@ -205,6 +207,8 @@ pub enum Done {
     Files { sha: str, files: Vec<CommitFile>, body: str }
     OneCommit { repo: u64, found: Vec<Commit> }
     Picture(Pixels)
+    /// Width and height of each page, in points.
+    PdfPages { path: str, rev: u64, sizes: Vec<f32>, error: str }
     Branches(Vec<Branch>)
     Index(FileIndex)
     Acted { repo: u64, error: str, committed: bool }

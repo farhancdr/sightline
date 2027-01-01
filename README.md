@@ -81,6 +81,9 @@ So Sightline does just those things, quickly.
   **Mermaid diagrams rendered as pictures**. Handy for the plans and design notes agents write; it refreshes when
   the agent edits the file. **Click a task checkbox** (`- [ ]`) to tick it off: the file is updated and saved
   (⌘Z undoes it).
+- **Pictures, PDFs and tables** open in place: PNG, JPG, SVG, GIF, WebP, HEIC, TIFF and icons (click to zoom), PDFs with
+  all their pages, and CSV/TSV as a table with a fixed header (arrow keys move, ⌘C copies a cell). ⇧⌘V or the eye icon
+  switches an SVG or CSV to its source, where you can edit it.
 - **One terminal per repo**, already `cd`'d into it and kept alive while you switch repos (⌘J to toggle,
   ⌥J to kill and relaunch). GPU (Metal) rendering, and your Nerd Font is picked up
   automatically so prompt icons render. Terminal colors stay dark by default (View → Terminal Colors).
@@ -152,7 +155,7 @@ Every push to `main` that changes the app publishes a new release automatically
 | ⌥-click / ⌥-drag | Add or remove a cursor / column selection |
 | ⌥⌘↑ / ⌥⌘↓ | Add a cursor on the line above / below |
 | Esc | Back to a single cursor |
-| ⇧⌘V | Markdown preview ↔ source |
+| ⇧⌘V | Preview ↔ source (Markdown, SVG, CSV) |
 | ⌘F | Find in file |
 | ⇧⌘T | Cycle theme (System → Light → Dark) |
 | ⌘O | Open a root folder |

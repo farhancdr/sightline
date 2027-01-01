@@ -21,6 +21,10 @@ pub fn run_job(move job: Job, out: Out) needs { std.sys.Process, std.sys.Fs, std
         .StatusOf { repo, path } => answer(out, read_status(repo, path))
         .Diff { ticket, path, file, full } => answer(out, doc_answer(ticket, file.path, try diff_of(path, file), if full { std.u64.MAX } else { DEFAULT_ROW_LIMIT }))
         .CommitDiff { ticket, path, commit, file } => answer(out, doc_answer(ticket, file.path, try commit_diff(path, commit, file), DEFAULT_ROW_LIMIT))
+        .ReadRaw { path } if look_of(path).is_binary() => match try std.sys.Fs.stat(path) {
+            .Ok(s) => answer(out, .Raw { path, raw: std.bytes.of_str("${s.len} ${s.modified.ns}"), ok: true })
+            .Err(_) => answer(out, .Raw { path, raw: [], ok: false })
+        }
         .ReadRaw { path } => match try std.sys.Fs.read(path) {
             .Ok(raw) => answer(out, .Raw { path, raw, ok: true })
             .Err(_) => answer(out, .Raw { path, raw: [], ok: false })
@@ -61,6 +65,7 @@ pub fn run_job(move job: Job, out: Out) needs { std.sys.Process, std.sys.Fs, std
             })
         }
         .Picture { key, from } => answer(out, .Picture(read_picture(key, from)))
+        .PdfPages { path, rev } => answer(out, read_pages(path, rev))
         .OneCommit { repo, path, sha } => answer(out, .OneCommit { repo, found: one_commit(path, sha) })
         .Branches { path } => {
             answer(out, match try branches_of(path) { .Ok(b) => .Branches(b), .Err(e) => .Failed(e.message.clone()) })
@@ -246,6 +251,8 @@ priv fn choose_folder() -> str needs { std.sys.Process } {
 pub shareable extern service Pictures {
     /// Width and height in the upper and lower half, 0 when it can't be read. Keeps it for `draw`.
     fn size(from: [u8]) -> i64 = "sightline_ui_picture_size"
+    /// Writes width and height of each page; answers how many pages, -1 when it can't be read and -2 when it is locked.
+    fn pdf_pages(path: [u8], mut sizes: [f32]) -> i32 = "sightline_ui_pdf_pages"
     fn draw(mut rgba: [u8], w: i32, h: i32) -> i32 = "sightline_ui_picture_draw"
 }
 
@@ -254,9 +261,19 @@ priv fn read_picture(key: str, from: str) -> Pixels needs { Pictures } {
     if got <= 0 { return Pixels { key: key.clone() } }
     let w = got.to_u64() >> 32
     let h = got.to_u64() & 0xFFFF_FFFF
-    let (tw, th) = decode_size(w, h, from.starts_with("diagram:") || std.text.ascii_lower_str(from).contains(".svg"))
+    let (tw, th) = decode_size(w, h, from.starts_with("diagram:") || from.starts_with("pdf:") || std.text.ascii_lower_str(from).contains(".svg"))
     let rgba = std.buf.filled<u8>(tw * th * 4, 0u8)
     let ok = { let dst: [u8] = std.buf.slice_mut<u8>(mut rgba, 0u64, tw * th * 4); Pictures.draw(mut dst, tw.to_i32(), th.to_i32()) }
     if ok == 0 { return Pixels { key: key.clone() } }
     Pixels { key: key.clone(), w: w.to_f32(), h: h.to_f32(), tw, th, rgba }
+}
+
+priv const MOST_PAGES: u64 = 5000
+
+priv fn read_pages(path: str, rev: u64) -> Done needs { Pictures } {
+    let all = std.buf.filled<f32>(MOST_PAGES * 2, 0.0)
+    let n = { let dst: [f32] = std.buf.slice_mut<f32>(mut all, 0u64, MOST_PAGES * 2); Pictures.pdf_pages(std.bytes.of_str(path), mut dst) }
+    let sizes: Vec<f32> = []
+    for i in 0..(if n > 0 { n.to_u64() * 2 } else { 0 }) { sizes.push(all.get(i)) }
+    .PdfPages { path: path.clone(), rev, sizes, error: if n == -2 { "This PDF is locked with a password." } else if n <= 0 { "This PDF can't be read." } else { "" } }
 }

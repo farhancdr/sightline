@@ -26,6 +26,7 @@ pub fn detail(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
         else if front == .Diff { diff_body(a, l, mut v, w, view) }
         else if open is .Some(i) {
             if !a.edits[i].message.is_empty() { blank(l, mut v, "doc", a.edits[i].message, "", w, view) }
+            else if a.look() == .Table { table_view(a, i, l, mut v, w, view) }
             else if a.previewing() { md_view(a, l, mut v, w, view) }
             else { editor(a, i, l, mut v, w, view) }
         }

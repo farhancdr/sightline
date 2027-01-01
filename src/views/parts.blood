@@ -20,7 +20,9 @@ pub fn file_icon(name: str) -> str {
     match language_of(name) {
         "json" | "yml" | "yaml" | "toml" | "plist" | "xml" | "env" | "ini" => "curlybraces"
         "md" | "mdx" | "txt" | "rst" => "doc.text"
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "icns" | "pdf" => "photo"
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "icns" | "heic" | "heif" | "avif" | "tif" | "tiff" | "bmp" => "photo"
+        "pdf" => "doc.richtext"
+        "csv" | "tsv" => "tablecells"
         "sh" | "zsh" | "bash" => "terminal"
         "sql" => "cylinder"
         "css" | "scss" | "less" | "html" => "paintbrush"

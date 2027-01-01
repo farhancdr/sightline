@@ -333,6 +333,7 @@ int32_t sightline_ui_shown(void) { return sl_shown; }
 // MARK: Pictures and diagrams for the Markdown preview
 
 #import <WebKit/WebKit.h>
+#import <PDFKit/PDFKit.h>
 #include <dlfcn.h>
 
 // Finished diagrams by ticket, until a worker has read them. Guarded by itself.
@@ -464,6 +465,48 @@ static NSData *sl_fetch(NSURL *url) {
     return got;
 }
 
+static NSSize sl_page_size(PDFPage *page) {
+    NSRect r = [page boundsForBox:kPDFDisplayBoxCropBox];
+    return page.rotation % 180 ? NSMakeSize(r.size.height, r.size.width) : r.size;
+}
+
+// Writes the width and height of each page. Runs on a worker's thread.
+int32_t sightline_ui_pdf_pages(const uint8_t *text, size_t len, float *sizes, size_t room) {
+    @autoreleasepool {
+        PDFDocument *doc = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:sl_text(text, len)]];
+        if (!doc) return -1;
+        if (doc.isLocked) return -2;
+        NSUInteger n = MIN(doc.pageCount, room / 2);
+        for (NSUInteger i = 0; i < n; i++) @autoreleasepool {
+            NSSize s = sl_page_size([doc pageAtIndex:i]);
+            sizes[i * 2] = MAX(s.width, 1);
+            sizes[i * 2 + 1] = MAX(s.height, 1);
+        }
+        return (int32_t)n;
+    }
+}
+
+// A page as an image that is drawn when it is needed, at the size it is needed in. `from` is `pdf:<page>:<width>:<path>`.
+static NSImage *sl_pdf_page(NSString *from) {
+    NSArray<NSString *> *parts = [from componentsSeparatedByString:@":"];
+    if (parts.count < 4) return nil;
+    NSString *path = [[parts subarrayWithRange:NSMakeRange(3, parts.count - 3)] componentsJoinedByString:@":"];
+    PDFDocument *doc = [[PDFDocument alloc] initWithURL:[NSURL fileURLWithPath:path]];
+    PDFPage *page = parts[1].integerValue < (NSInteger)doc.pageCount ? [doc pageAtIndex:parts[1].integerValue] : nil;
+    if (!page || doc.isLocked) return nil;
+    NSSize own = sl_page_size(page);
+    CGFloat scale = parts[2].doubleValue / MAX(own.width, 1);
+    return [NSImage imageWithSize:NSMakeSize(own.width * scale, own.height * scale) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        CGContextRef c = NSGraphicsContext.currentContext.CGContext;
+        CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+        CGContextFillRect(c, r);
+        CGContextScaleCTM(c, r.size.width / own.width, r.size.height / own.height);
+        (void)doc; // The page doesn't keep its document.
+        [page drawWithBox:kPDFDisplayBoxCropBox toContext:c];
+        return YES;
+    }];
+}
+
 // Both run on a worker's thread, one after the other; the picture waits in between in that thread's own storage.
 int64_t sightline_ui_picture_size(const uint8_t *text, size_t len) {
     @autoreleasepool {
@@ -473,6 +516,13 @@ int64_t sightline_ui_picture_size(const uint8_t *text, size_t len) {
         if (drawn) {
             NSNumber *ticket = @([from substringFromIndex:8].intValue);
             @synchronized (sl_drawn) { image = sl_drawn[ticket]; [sl_drawn removeObjectForKey:ticket]; }
+        } else if ([from hasPrefix:@"pdf:"]) {
+            image = sl_pdf_page(from);
+        } else if ([from hasPrefix:@"svg:"]) {
+            image = [[NSImage alloc] initWithContentsOfFile:[from substringFromIndex:4]];
+            // Icons are a few points wide: looked at alone they are shown larger.
+            CGFloat most = MAX(image.size.width, image.size.height);
+            if (most > 0 && most < 320) image.size = NSMakeSize(image.size.width * 320 / most, image.size.height * 320 / most);
         } else if ([from hasPrefix:@"http"]) {
             NSURL *url = [NSURL URLWithString:from];
             NSData *data = url ? sl_fetch(url) : nil;

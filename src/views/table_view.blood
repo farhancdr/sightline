@@ -1,0 +1,107 @@
+/// A CSV file as a table: the header stays on top and the row numbers on the left.
+namespace sightline
+
+/// On one line, cut to `most` characters.
+priv fn short(t: str, most: u64) -> str {
+    let out: Vec<u8> = []
+    let n: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c & 0xC0 != 0x80 { if n == most { out.push_bytes(std.bytes.of_str("…")); break }; n += 1 }
+        out.push(if c < 32 { ' ' } else { c })
+    }
+    text_of(out)
+}
+
+pub fn table_view(a: App, i: u64, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+    let t = a.table
+    if t.path != a.edits[i].path { v.col("editor", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => waiting(l, mut v, "", w) }; return }
+    if t.starts.is_empty() { blank(l, mut v, "tablecells", "Empty file", "", w, view); return }
+    let text = a.edits[i].text.view_of()
+    let cw = a.table_cw
+    let side = t.side(cw)
+    let foot = if t.picked { CELL_H } else { 0.0 }
+    let body = std.f32.max(view - CELL_H - foot, CELL_H)
+    let rows = t.starts.len() - 1
+    let y = clamp_scroll(t.y, rows.to_f32() * CELL_H, body)
+    let first = (y / CELL_H).to_u64()
+    let last = std.num.min(((y + body) / CELL_H).to_u64() + 1, rows)
+    // The columns on screen, and where each starts.
+    let from: u64 = 0
+    let x = side - t.x
+    while from < t.cols && x + t.col_w(from, cw) <= side { x += t.col_w(from, cw); from += 1 }
+    let to = from
+    let lefts: Vec<f32> = []
+    while to < t.cols && x < w { lefts.push(x); x += t.col_w(to, cw); to += 1 }
+    lefts.push(x)
+    let right = std.f32.min(x, w)
+    let col_at: Vec<f32> = lefts.clone()
+    v.stack("editor", ui.Box { w: fixed(w), h: fixed(view), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for n in first..last {
+            let top = CELL_H + n.to_f32() * CELL_H - y
+            if n % 2 == 1 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(side, top, right - side, CELL_H), fill: rgba(l, MUTED, 0.06) }) }
+            let cells = cells_of(text, t.starts[n + 1], t.sep, from, to)
+            for k in 0..cells.len() { if !cells[k].is_empty() { paint_table_cell(t, l, mut v, cells[k], from + k, lefts[k], top, cw, TEXT, ui.FACE_MONO) } }
+        }
+        if t.picked && t.row > 0 && t.col >= from && t.col < to {
+            let at = ui.Rect.new(lefts[t.col - from], CELL_H + (t.row - 1).to_f32() * CELL_H - y, t.col_w(t.col, cw), CELL_H)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: rgba(l, ACCENT, 0.28) })
+        }
+        for k in 1..lefts.len() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(lefts[k] - 1.0, 0.0, 1.0, std.f32.min(view - foot, CELL_H + rows.to_f32() * CELL_H - y)), fill: rgba(l, BORDER, 0.6) }) }
+        if rows.to_f32() * CELL_H > body { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 8.0, CELL_H + y * body / (rows.to_f32() * CELL_H), 5.0, std.f32.max(body * body / (rows.to_f32() * CELL_H), 20.0)), fill: rgba(l, MUTED, 0.35), radius: 2.5 }) }
+        // Boxes of their own: they cover the cells scrolled under them.
+        v.col("head", ui.Box { w: fixed(w), h: fixed(CELL_H), style: v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true }) }) { mut v =>
+            let cells = cells_of(text, t.starts[0], t.sep, from, to)
+            for k in 0..cells.len() { paint_table_cell(t, l, mut v, cells[k], from + k, lefts[k], 0.0, cw, TEXT, ui.FACE_SEMIBOLD) }
+            if t.picked && t.row == 0 && t.col >= from && t.col < to { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(lefts[t.col - from], 0.0, t.col_w(t.col, cw), CELL_H), fill: rgba(l, ACCENT, 0.28) }) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, CELL_H - 1.0, w, 1.0), fill: rgb(l, BORDER) })
+        }
+        v.col("numbers", ui.Box { w: fixed(side), h: fixed(view), style: v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true }) }) { mut v =>
+            for n in first..last { let _ = v.paint_text("${n + 1}", ui.PaintText { at: ui.Rect.new(0.0, CELL_H + n.to_f32() * CELL_H - y + 4.0, side - 10.0, CELL_H), color: rgb(l, if t.picked && t.row == n + 1 { TEXT } else { MUTED }), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) }) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, side, CELL_H), fill: rgb(l, SIDEBAR) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, CELL_H - 1.0, side, 1.0), fill: rgb(l, BORDER) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(side - 1.0, 0.0, 1.0, view), fill: rgb(l, BORDER) })
+        }
+        if t.picked {
+            // The whole cell, as its column may be too narrow for it.
+            v.col("foot-at", ui.Box { w: fixed(w), h: fixed(view), justify: .End }) { mut v =>
+                v.col("foot", ui.Box { w: fixed(w), h: fixed(CELL_H), style: v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true }) }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, 1.0), fill: rgb(l, BORDER) })
+                    let name = short(t.cell(text, 0, t.col), 40)
+                    let at = v.measure_text(name, ui.Font.sized(12.0, ui.FACE_SEMIBOLD)) + 22.0
+                    let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(10.0, 4.0, at, CELL_H), color: rgb(l, MUTED), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+                    let _ = v.paint_text(short(t.cell(text, t.row, t.col), std.f32.max((w - at - 20.0) / cw, 10.0).to_u64()), ui.PaintText { at: ui.Rect.new(at, 4.0, w - at, CELL_H), color: rgb(l, TEXT), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+                }
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind {
+        .Wheel { dx, dy, .. } => .Send(.Table(.Scroll { dx, dy }))
+        .Down { button: .Left, .. } => {
+            if ev.y > view - foot { return .Take }
+            let row = if ev.y < CELL_H { 0 } else { ((ev.y - CELL_H + y) / CELL_H).to_u64() + 1 }
+            for k in 1..col_at.len() { if ev.x >= side && ev.x >= col_at[k - 1] && ev.x < col_at[k] && row <= rows { return .Send(.Table(.Pick { row, col: from + k - 1 })) } }
+            .Send(.Table(.Drop))
+        }
+        .Key { key: .Char { ch }, .. } => if ch == 'c' && ev.mods.cmd && !ev.mods.shift && !ev.mods.opt && t.picked { .Send(.Table(.Copy)) } else { .Pass }
+        .Key { key, .. } => {
+            if ev.mods.opt || ev.mods.ctrl || ev.mods.cmd { return .Pass }
+            let page = std.f32.max(body / CELL_H - 1.0, 1.0).to_i64()
+            match key {
+                .Down | .Enter => .Send(.Table(.Move { down: 1, right: 0 })), .Up => .Send(.Table(.Move { down: -1, right: 0 }))
+                .Right | .Tab => .Send(.Table(.Move { down: 0, right: 1 })), .Left => .Send(.Table(.Move { down: 0, right: -1 }))
+                .PageDown | .Space => .Send(.Table(.Move { down: page, right: 0 })), .PageUp => .Send(.Table(.Move { down: 0 - page, right: 0 }))
+                .Home => .Send(.Table(.Ends(false))), .End => .Send(.Table(.Ends(true)))
+                .Escape => if t.picked { .Send(.Table(.Drop)) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    } }
+}
+
+priv fn paint_table_cell(t: Table, l: bool, mut v: ui.View<Msg>, text: str, col: u64, x: f32, y: f32, cw: f32, color: u32, face: u8) {
+    let w = t.col_w(col, cw)
+    let font = if t.number[col] { ui.Font.aligned(12.0, face, .Right) } else { ui.Font.sized(12.0, face) }
+    let _ = v.paint_text(short(text, t.wide[col]), ui.PaintText { at: ui.Rect.new(x + 10.0, y + 4.0, w - 20.0, CELL_H), color: rgb(l, color), font })
+}

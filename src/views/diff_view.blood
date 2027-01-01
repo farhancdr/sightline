@@ -2,7 +2,13 @@
 namespace sightline
 
 priv fn diff_body(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
-    if !a.doc.message.is_empty() { blank(l, mut v, "doc", a.doc.message, "", w, view) }
+    if !a.doc.message.is_empty() && look_of(a.diff_path()).is_binary() {
+        v.col("empty", ui.Box { w: fixed(w), h: fixed(view), justify: .Center, align: .Center }) { mut v =>
+            nothing(l, mut v, file_icon(a.diff_path()), a.doc.message, "", w)
+            chip(l, mut v, "see", if look_of(a.diff_path()) == .Pdf { "Open PDF" } else { "Open Picture" }, true, .OpenPath("${a.repo_path()}/${a.diff_path()}"))
+        }
+    }
+    else if !a.doc.message.is_empty() { blank(l, mut v, "doc", a.doc.message, "", w, view) }
     else if a.doc_title.is_empty() { if a.front() == .Commit { blank(l, mut v, "doc.text", if a.commit_files.is_empty() { "No files changed" } else { "" }, "", w, view) } else { blank(l, mut v, "doc.text.magnifyingglass", "No file selected", "", w, view) } }
     else if a.row_count() == 0 { v.col("empty", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => if a.loading { waiting(l, mut v, "", w) } } }
     else { diff(a, l, mut v, w, view) }

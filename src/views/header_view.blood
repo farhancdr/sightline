@@ -35,6 +35,7 @@ pub fn language_name(path: str) -> str {
         "java" | "kt" | "kts" | "cs" | "scala" => "JVM / C#", "c" | "h" | "cpp" | "cc" | "hpp" | "m" | "mm" => "C / C++", "sh" | "bash" | "zsh" => "Shell"
         "json" | "jsonc" => "JSON", "yml" | "yaml" => "YAML", "toml" | "ini" => "TOML", "css" | "scss" | "less" => "CSS", "sql" => "SQL", "rb" => "Ruby"
         "php" => "PHP", "tf" | "hcl" => "HCL", "graphql" | "proto" | "prisma" => "Schema", "lua" => "Lua", "md" | "mdx" | "markdown" => "Markdown"
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" | "tif" | "tiff" | "bmp" | "ico" | "icns" => "Image", "pdf" => "PDF", "csv" | "tsv" => "Table"
         "html" | "xml" | "svg" | "vue" | "svelte" | "plist" => "Markup", "env" | "conf" | "properties" => "Config", _ => "Plain Text"
     }
 }
@@ -62,11 +63,13 @@ priv fn file_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
             if !a.previewing() { place = "Ln ${a.edits[i].line_of(p) + 1}, Col ${a.edits[i].column(p) + 1}$more" }
             if a.set.vim && !a.previewing() { vim = a.vim.status() }
         }
+        if a.previewing() { place = a.look_note() }
         if a.tab_diff { room -= diff_tools_w(a) }
         if !vim.is_empty() { room -= v.measure_text(vim, ui.Font.sized(11.0, ui.FACE_MONO)) + 19.0 }
         if !place.is_empty() { room -= v.measure_text(place, small) + 7.0 }
         if changed { room -= 92.0 }
-        if is_markdown(path) { room -= 31.0 }
+        let kind_of = look_of(path)
+        if kind_of.has_source() { room -= 31.0 }
         let name = cut(mut v, rel, mono, std.f32.max(room, 90.0))
         v.text("path", name, text_style(l, mut v, 12.0, ui.FACE_MONO, TEXT))
         v.text("lang", kind, text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED))
@@ -80,8 +83,8 @@ priv fn file_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
         let _ = toast(a, l, mut v, left)
         if !place.is_empty() { v.text("at", place, text_style(l, mut v, 11.0, ui.FACE_REGULAR, MUTED)) }
         if dirty { chip(l, mut v, "save", "Save", true, .Save); tip_on(a, mut v, "Save (⌘S)") }
-        if is_markdown(path) {
-            let shown = a.set.preview && !a.tab_diff
+        if kind_of.has_source() {
+            let shown = (if kind_of == .Markdown { a.set.preview } else { !a.set.source }) && !a.tab_diff
             icon_button(a, mut v, "md", if shown { "eye.fill" } else { "eye" }, if shown { "Show Source (⇧⌘V)" } else { "Open Preview (⇧⌘V)" }, if shown { ACCENT } else { MUTED }, .TogglePreview)
         }
         icon_button(a, mut v, "hist", "clock.arrow.circlepath", "Show File History (⇧⌘H)", MUTED, .FileHistory(true))

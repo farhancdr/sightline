@@ -47,6 +47,8 @@ pub struct Edit {
 
 pub fn Edit.open(path: str, raw: [u8]) -> Edit {
     let e = Edit { path: path.clone() }
+    // `raw` is only its size and date: a change of those loads it again.
+    if look_of(path).is_binary() { e.saved.push_bytes(raw); e.read_only = true; return e }
     if std.bytes.find_byte_opt(raw, 0) is .Some(_) { e.message = "Binary file"; e.read_only = true; return e }
     if !std.bytes.is_valid_utf8(raw) { e.message = "This file isn't UTF-8 text."; e.read_only = true; return e }
     e.text.push_bytes(raw)

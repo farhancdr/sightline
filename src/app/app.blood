@@ -154,6 +154,10 @@ pub struct App {
     /// A folder that was picked there, for `Desk` to open.
     pub go: Option<FolderPick> = .None
     pub page: MdPage = MdPage {}
+    pub pdf: Pdf = Pdf {}
+    pub table: Table = Table {}
+    /// The width of a character in a table.
+    pub table_cw: f32 = 7.2
     pub panes: Vec<Pane> = []
     /// Input waiting for the open repo's terminal.
     pub term_in: Vec<ui.terminal.PaneInput> = []

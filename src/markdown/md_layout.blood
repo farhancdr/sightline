@@ -23,6 +23,11 @@ pub struct MdPage {
     /// Every picture the page shows or waits for.
     pub used: Vec<str> = []
     pub light: bool = false
+    /// The height it was laid out for, and how far down it was then: only pictures and PDFs ask.
+    pub view: f32 = 0.0
+    pub placed: f32 = 0.0
+    /// Where each page of a PDF starts.
+    pub tops: Vec<f32> = []
     priv para: u64 = 0
     /// Where a selection starts and ends, in points of the page.
     pub from: MdPoint = MdPoint {}

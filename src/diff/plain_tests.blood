@@ -14,7 +14,7 @@ test "language: the ending, or the whole name" {
     assert language_of("/w/a.test.ts") == "ts" && language_of("/w/Makefile") == "Makefile"
 }
 
-test "language: markdown is known by its ending" { assert is_markdown("/w/README.md") && !is_markdown("/w/a.ts") }
+test "language: markdown is known by its ending" { assert look_of("/w/README.md") == .Markdown && look_of("/w/a.ts") == .Text }
 
 test "colors: an unknown language has none" {
     let d = plain_doc("let a = 1\n")

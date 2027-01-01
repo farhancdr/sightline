@@ -65,6 +65,7 @@ pub fn App.receive(mut a: App, move done: Done) {
             if a.open_commit is .Some(c) && c.sha == sha { a.commit_files = move files; a.commit_body = move body; a.got_commit_files() }
         }
         .Picture(p) => a.arrived.push(move p)
+        .PdfPages { path, rev, sizes, error } => a.got_pdf(path, rev, move sizes, error)
         .OneCommit { repo, found } => { if a.repo == .Some(repo) && !found.is_empty() { a.open_the_commit(found[0].clone()) } }
         .Branches(b) => { a.branches = move b; a.branches_loading = false; a.search() }
         .Index(ix) => { a.index = move ix; let keep = a.pick; a.search(); if keep < a.hits.len() { a.pick = keep } }

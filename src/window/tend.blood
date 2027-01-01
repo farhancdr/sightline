@@ -44,7 +44,7 @@ priv fn tend(mut w: Win, mut r: ui.app.Runner<u64, WinMsg>, mut live: Vec<Live>,
         if now != w.shown && MacUi.show(pipe, id, if front { 1 } else { 0 }, std.bytes.of_str(text), std.bytes.of_str(under)) == 1 { w.shown = now }
         if !w.measured {
             w.measured = true
-            let _ = r.with_window(id) { mut sh => w.app.cell = term_cell(sh, w.app.term_face) }
+            let _ = r.with_window(id) { mut sh => w.app.cell = term_cell(sh, w.app.term_face); w.app.table_cw = sh.measure_text("0000000000", 12.0, ui.FACE_MONO, "") / 10.0 }
         }
     }
     if r.window(id) is .Some(info) { w.app.win_w = info.w; w.app.win_h = info.h }
@@ -89,7 +89,18 @@ priv fn tend_pictures(mut a: App, mut r: ui.app.Runner<u64, WinMsg>) needs { ui.
     }
     a.drop_pictures()
     if !a.unused.is_empty() { let old = std.mem.replace(mut a.unused, []); let _ = r.with_window(a.win) { mut sh => { for id in old { sh.release_image(id) } } } }
-    if a.md_stale() {
+    if a.sort_table() { r.invalidate(a.win); r.wake_now() }
+    a.ask_pdf()
+    let look = a.look()
+    if look != .Markdown && a.md_stale() {
+        let i = a.active_ix() ?? 0
+        let scroll = if a.page.path == a.edits[i].path { a.page.scroll } else { 0.0 }
+        let (w, view) = (a.detail_w(), a.editor_h())
+        a.set_page(if look == .Pdf { pdf_page(a.pdf, a.pics, w, view, scroll, a.light) } else { picture_page(a.edits[i].path, a.edits[i].rev, a.pics, w, view, a.light) })
+        a.sort_pictures()
+        r.invalidate(a.win)
+        r.wake_now()
+    } else if a.md_stale() {
         let blocks = md_blocks(text_of(a.edits[a.active_ix() ?? 0].text))
         let page = MdPage {}
         let width = a.detail_w()

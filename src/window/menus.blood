@@ -84,7 +84,7 @@ pub fn App.menu_items(a: App) -> Vec<MenuItem> {
     ]
     for o in SORTS { list.push(item("View/Sort Repos", o.1, "", "", .SetSort(o.0.clone()), s.sort == o.0)) }
     let more: Vec<MenuItem> = [
-        item("View", "Toggle Markdown Preview", "cs", "v", .TogglePreview)
+        item("View", "Toggle Preview", "cs", "v", .TogglePreview)
         item("View", "Side by Side Diff", "", "", .ToggleInline, !s.inline)
         item("View", "Vim Mode", "", "", .ToggleVim, s.vim)
         item("View", "Show Line Blame", "", "", .ToggleBlame, s.blame)

@@ -2,7 +2,7 @@
 
 Native macOS app for reviewing what AI agents changed across a workspace of many nested git repos: repo discovery with live
 status, side-by-side/inline diffs, staging and commit, ⌘P across repos, `path:line` references, file explorer + editor,
-Markdown preview, and one terminal per repo. Written in [Blood](https://github.com/anomalyco/blood) (pre-alpha, 0.0.28).
+Markdown preview, pictures, PDFs and CSV tables, and one terminal per repo. Written in [Blood](https://github.com/anomalyco/blood) (pre-alpha, 0.0.28).
 Sightline 1.0.0 ships when Blood reaches 1.0.0. User-facing docs: `README.md`.
 
 `swift/` holds the first version (SwiftUI): own `Makefile`, `CLAUDE.md` and `BENCHMARK.md`. It isn't released any more, but its
@@ -32,7 +32,7 @@ src/                 the package: folders only sort the files, everything is one
                      then a file a topic: repos changes review history picker folders questions panels open_files tabs navigation tree blame settings
   window/            desk (all windows), loop, tend (between two frames), menus, options (--shot …), mac_ui (the C side's signatures)
   views/             drawing: view (the whole window), theme, rows, parts, code_text and a *_view a panel
-  git/ diff/ search/ editor/ markdown/ terminal/   one feature each, without drawing (but the terminal and the Markdown page)
+  git/ diff/ search/ editor/ markdown/ terminal/ viewer/   one feature each, without drawing (but the terminal and the Markdown page)
   work/              worker (runs Jobs), wake (answer queue, folder watcher)
   native/mac_ui.m    title bar, menu bar, toolbar, Mermaid web view, picture decoding
   bench/             the Blood half of swift/bench
@@ -68,6 +68,9 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
   then the page is laid out again. Mermaid runs in a hidden `WKWebView` (no network, no page scripts): start a script only once the page
   has loaded, and give it back its 1200 pt width first (Gantt fills it). Never draw a bitmap into a `CGContext` there: CoreGraphics
   keeps a converted copy (100 MB a page); `vImage` doesn't. `forget` hands buffer pages back before they are freed.
+- `look_of(path)` (`viewer/looks.blood`) says how a file opens. Pictures and PDFs are never read as text (the worker answers `.ReadRaw` with size and
+  date) and are laid out as an `MdPage`, so they load, scroll and zoom like the pictures of a Markdown page; only PDF pages near the view are decoded.
+  A table keeps where its records start and reads the cells on screen from the text. SVG and CSV switch to their source (`Settings.source`).
 - `Fs.write` creates new files owner-only (0600); use `make_file`.
 - `--shot out.png` plus `--repo --select --open --panel --theme --term --hover row:0 --picker files|branches|folders|picture --scroll …` puts the window in a given state for a picture.
   Without `--shot`, `--repo`/`--open` work in the normal window; `--glide` scrolls it by itself for `swift/bench/load.sh`. A pass through

@@ -3,13 +3,17 @@ namespace sightline
 
 pub enum MdCmd { Scroll(f32), Task(u64), Link(str), To(bool), Press { x: f32, y: f32, extend: bool }, Drag { x: f32, y: f32 }, Release(str), All }
 
+/// Shown as a page, a picture or a table: there is no caret.
 pub fn App.previewing(a: App) -> bool {
-    match a.active_ix() { .Some(i) => a.set.preview && is_markdown(a.edits[i].path) && a.edits[i].message.is_empty(), .None => false }
+    a.look() != .Text
 }
 
 pub fn App.md_stale(a: App) -> bool {
     let .Some(i) = a.active_ix() else { return false }
-    a.previewing() && (a.page.path != a.edits[i].path || a.page.rev != a.edits[i].rev || a.page.w != a.detail_w() || a.page.light != a.light)
+    let k = a.look()
+    if k == .Text || k == .Table { return false }
+    if k != .Markdown && (a.page.view != a.editor_h() || a.pdf_moved()) { return true }
+    (a.page.path != a.edits[i].path || a.page.rev != a.edits[i].rev || a.page.w != a.detail_w() || a.page.light != a.light)
 }
 
 pub fn App.set_page(mut a: App, move g: MdPage) {
@@ -19,6 +23,7 @@ pub fn App.set_page(mut a: App, move g: MdPage) {
     if a.page.path == a.edits[i].path && a.page.rev == a.edits[i].rev && a.page.w == g.w { g.from = a.page.from; g.to = a.page.to; g.press = a.page.press }
     g.path = a.edits[i].path.clone()
     g.rev = a.edits[i].rev
+    g.placed = g.scroll
     a.page = move g
 }
 
@@ -195,5 +200,3 @@ pub fn App.md_cmd(mut a: App, c: MdCmd) {
         }
     }
 }
-
-pub fn is_markdown(path: str) -> bool { let x = language_of(path); x == "md" || x == "markdown" || x == "mdx" }

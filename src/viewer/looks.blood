@@ -1,0 +1,185 @@
+/// Files that open as something else than their text: pictures, PDFs, tables and Markdown pages. Pictures and PDFs are laid
+/// out as an `MdPage`, so that they scroll, load and zoom like the pictures of the Markdown preview.
+namespace sightline
+
+@derive(Copy, Eq, Show)
+pub enum FileLook { Text, Markdown, Picture, Vector, Pdf, Table }
+
+pub fn look_of(path: str) -> FileLook {
+    match std.text.ascii_lower_str(language_of(path)) {
+        "md" | "markdown" | "mdx" => .Markdown
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" | "tif" | "tiff" | "bmp" | "ico" | "icns" => .Picture
+        "svg" => .Vector
+        "pdf" => .Pdf
+        "csv" | "tsv" => .Table
+        _ => .Text
+    }
+}
+
+/// Never read as text: the worker answers with their size and date instead of their content.
+pub fn FileLook.is_binary(k: FileLook) -> bool { k == .Picture || k == .Pdf }
+
+/// Can be shown both ways; the eye button and ⇧⌘V switch.
+pub fn FileLook.has_source(k: FileLook) -> bool { k == .Markdown || k == .Vector || k == .Table }
+
+/// How the open file shows now.
+pub fn App.look(a: App) -> FileLook {
+    let .Some(i) = a.active_ix() else { return .Text }
+    if !a.edits[i].message.is_empty() { return .Text }
+    let k = look_of(a.edits[i].path)
+    let on = match k { .Markdown => a.set.preview, .Vector | .Table => !a.set.source, _ => true }
+    if on { k } else { .Text }
+}
+
+/// Markdown opens as text, pictures and tables don't: each keeps its own switch.
+pub fn App.show_as(mut a: App, k: FileLook, shown: bool) { if k == .Markdown { a.set.preview = shown } else if k.has_source() { a.set.source = !shown } }
+
+pub fn App.toggle_look(mut a: App) {
+    let k = look_of(a.tabs.active)
+    if a.tab_diff { a.show_tab(); a.show_as(k, true) } else { a.show_as(k, if k == .Markdown { !a.set.preview } else { a.set.source }) }
+    a.set_dirty = true
+}
+
+/// What the bar over the file says about it: its size, the page, or the rows.
+pub fn App.look_note(a: App) -> str {
+    let .Some(i) = a.active_ix() else { return "" }
+    match a.look() {
+        .Picture => if !a.pics.is_empty() && !a.pics[0].id.is_none() && a.page.path == a.edits[i].path { "${a.pics[0].w.to_u64()} × ${a.pics[0].h.to_u64()}" } else { "" }
+        .Pdf => if a.page.path == a.edits[i].path && a.pdf.count() > 0 { "Page ${page_at(a.page, a.editor_h()) + 1} of ${a.pdf.count()}" } else { "" }
+        .Table => if a.table.path == a.edits[i].path { "${counted(std.num.max(a.table.starts.len(), 1) - 1, "row")}, ${counted(a.table.cols, "column")}" } else { "" }
+        _ => ""
+    }
+}
+
+priv fn counted(n: u64, name: str) -> str { if n == 1 { "1 $name" } else { "$n ${name}s" } }
+
+// MARK: Pictures
+
+priv const VIEW_PAD: f32 = 32.0
+
+/// `view|<rev>|<path>`: a file that changed is another picture.
+pub fn view_key(path: str, rev: u64) -> str { "view|$rev|$path" }
+
+/// Where a worker finds the picture of a key: a path, an address, `svg:<path>` or `pdf:<page>:<width>:<path>`.
+pub fn picture_from(key: str) -> str {
+    if key.starts_with("view|") {
+        let path = after(key, '|', 2)
+        return if look_of(path) == .Vector { "svg:$path" } else { path }
+    }
+    if key.starts_with("pdf|") {
+        let parts = key.split("|")
+        return "pdf:${parts[2]}:${parts[3]}:${after(key, '|', 4)}"
+    }
+    key.clone()
+}
+
+/// What follows the `n`th `mark`; the rest may hold more of them.
+priv fn after(text: str, mark: u8, n: u64) -> str {
+    let seen: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == mark { seen += 1; if seen == n { return text[i + 1..text.len()].clone() } } }
+    ""
+}
+
+/// One picture in the middle, no larger than it is. A very long one fills the width and scrolls.
+pub fn picture_page(path: str, rev: u64, pics: Vec<Pic>, w: f32, view: f32, light: bool) -> MdPage {
+    let key = view_key(path, rev)
+    let g = MdPage { w, view, light, h: view, used: [key.clone()] }
+    let .Some(i) = ready(pics, key) else {
+        if pics.find_index({ p => p.key == key && p.failed }) is .Some(_) { note_page(mut g, "This picture can't be shown.") }
+        return g
+    }
+    let p = pics[i]
+    let wide = std.f32.min((w - VIEW_PAD * 2.0) / p.w, 1.0)
+    let whole = std.f32.min(wide, (view - VIEW_PAD * 2.0) / p.h)
+    let scale = std.f32.max(if whole < wide * 0.4 { wide } else { whole }, 0.01)
+    let (pw, ph) = (p.w * scale, p.h * scale)
+    let x = (w - pw) / 2.0
+    let y = std.f32.max((view - ph) / 2.0, VIEW_PAD)
+    if !std.text.ascii_lower_str(path).ends_with(".jpg") && !std.text.ascii_lower_str(path).ends_with(".jpeg") { checkers(mut g, x, y, pw, ph) }
+    g.pics.push(MdPic { x, y, w: pw, h: ph, id: p.id, alt: base_name(path), key })
+    g.h = std.f32.max(y + ph + VIEW_PAD, view)
+    g
+}
+
+/// The pattern behind transparent parts. Large pictures get larger squares, so that there are never too many.
+priv fn checkers(mut g: MdPage, x: f32, y: f32, w: f32, h: f32) {
+    let size = std.f32.max(10.0, std.f32.sqrt(w * h / 1600.0))
+    let row: u64 = 0
+    while row.to_f32() * size < h {
+        let col = row % 2
+        while col.to_f32() * size < w {
+            let (cx, cy) = (col.to_f32() * size, row.to_f32() * size)
+            g.boxes.push(MdBox { x: x + cx, y: y + cy, w: std.f32.min(size, w - cx), h: std.f32.min(size, h - cy), color: MUTED, alpha: 0.16 })
+            col += 2
+        }
+        row += 1
+    }
+}
+
+priv fn note_page(mut g: MdPage, text: str) {
+    g.runs.push(MdRun { x: VIEW_PAD, y: VIEW_PAD, w: g.w - VIEW_PAD * 2.0, h: 22.0, text: text.clone(), face: ui.FACE_REGULAR, size: 14.0, color: MUTED })
+}
+
+// MARK: PDF
+
+/// The page sizes of the open PDF. Its pages are drawn only near where it is scrolled to.
+pub struct Pdf { pub path: str = "", pub rev: u64 = 0, pub sizes: Vec<f32> = [], pub error: str = "" }
+
+pub fn Pdf.count(p: Pdf) -> u64 { p.sizes.len() / 2 }
+
+priv const PDF_GAP: f32 = 16.0
+priv const PDF_WIDTH: f32 = 900.0
+
+/// Asks for the page sizes of a PDF that was just opened or has changed.
+pub fn App.ask_pdf(mut a: App) {
+    let .Some(i) = a.active_ix() else { return }
+    if a.look() != .Pdf || (a.pdf.path == a.edits[i].path && a.pdf.rev == a.edits[i].rev) { return }
+    a.pdf = Pdf { path: a.edits[i].path.clone(), rev: a.edits[i].rev }
+    a.send(.PdfPages { path: a.pdf.path.clone(), rev: a.pdf.rev })
+}
+
+pub fn App.got_pdf(mut a: App, path: str, rev: u64, move sizes: Vec<f32>, error: str) {
+    if a.pdf.path != path || a.pdf.rev != rev { return }
+    a.pdf.sizes = move sizes
+    a.pdf.error = error.clone()
+    // Laid out again.
+    a.page.light = !a.light
+}
+
+pub fn pdf_page(pdf: Pdf, pics: Vec<Pic>, w: f32, view: f32, scroll: f32, light: bool) -> MdPage {
+    let g = MdPage { w, view, light, h: view }
+    if !pdf.error.is_empty() { note_page(mut g, pdf.error); return g }
+    let widest: f32 = 1.0
+    for n in 0..pdf.count() { widest = std.f32.max(widest, pdf.sizes[n * 2]) }
+    let scale = std.f32.max(std.f32.min(std.f32.min(w - VIEW_PAD * 2.0, PDF_WIDTH) / widest, 2.0), 0.05)
+    let y = PDF_GAP
+    for n in 0..pdf.count() {
+        let (pw, ph) = (pdf.sizes[n * 2] * scale, pdf.sizes[n * 2 + 1] * scale)
+        let x = (w - pw) / 2.0
+        g.boxes.push(MdBox { x: x - 1.0, y: y - 1.0, w: pw + 2.0, h: ph + 2.0, color: BORDER })
+        g.boxes.push(MdBox { x, y, w: pw, h: ph, color: 0xFFFFFF })
+        if y + ph > scroll - view * 0.5 && y < scroll + view * 1.5 {
+            // In steps, so that dragging a column doesn't draw the page again for each point.
+            let wide = std.num.max(std.f32.ceil(pw / 128.0).to_u64(), 1) * 128
+            let key = "pdf|${pdf.rev}|$n|$wide|${pdf.path}"
+            g.used.push(key.clone())
+            if ready(pics, key) is .Some(i) { g.pics.push(MdPic { x, y, w: pw, h: ph, id: pics[i].id, alt: "Page ${n + 1}", key }) }
+        }
+        g.tops.push(y)
+        y += ph + PDF_GAP
+    }
+    g.h = std.f32.max(y, view)
+    g
+}
+
+/// The page in the middle of the view.
+pub fn page_at(g: MdPage, view: f32) -> u64 {
+    let n: u64 = 0
+    for i in 0..g.tops.len() { if g.tops[i] <= g.scroll + view / 2.0 { n = i } }
+    n
+}
+
+/// Scrolled far enough that other pages are needed.
+pub fn App.pdf_moved(a: App) -> bool {
+    a.look() == .Pdf && std.f32.abs(a.page.scroll - a.page.placed) > a.editor_h() * 0.25
+}
