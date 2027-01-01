@@ -10,7 +10,7 @@ make test       # unit tests
 make app        # release .app for this Mac: build/Sightline.app
 make universal  # Apple Silicon + Intel .app
 make dmg        # universal DMG
-make install    # /Applications/Sightline.app, next to the Blood version
+make install    # "/Applications/Sightline SwiftUI.app", next to the main app
 make bench      # both versions on the same inputs: BENCHMARK.md
 make bench-load # both whole apps on a big project and a Mermaid document
 

@@ -62,7 +62,7 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
   the window loop is not a drawn frame: count frames with `MacUi.shown`.
 - Git is always the `git` CLI. Pull is `--ff-only` and push never forces; surface git's error.
 - Tests must not touch user state: temp git repos only.
-- The app keeps the bundle id `io.github.farhancdr.sightline.blood` and its own settings, so it can sit next to the SwiftUI one.
+- The app is called Sightline but keeps the bundle id `io.github.farhancdr.sightline.blood` and its own settings, so it can sit next to the SwiftUI one.
 - DMG: Finder's layout pass deletes `.VolumeIcon.icns`, so the volume icon is applied after it; layout failure is non-fatal for CI.
   Stage it outside `src/`: Blood refuses to run in a folder that holds a link.
 - **SVG text:** macOS's SVG renderer ignores font-weight/letter-spacing/tspan colors; `render-assets.swift`

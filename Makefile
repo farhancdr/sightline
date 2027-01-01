@@ -1,14 +1,14 @@
 # Sightline. Needs the `blood` tool (https://github.com/anomalyco/blood).
 # macOS make looks commands up in the PATH it was started with, so name the tool in full.
 BLOOD   := $(or $(shell command -v blood),$(HOME)/.blood/bin/blood)
-NAME    := Sightline Blood
+NAME    := Sightline
 APP     := build/$(NAME).app
 VERSION := $(shell /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
 BUILD   := 1
 PLIST   := $(APP)/Contents/Info.plist
-DMG     := build/Sightline-Blood-$(VERSION).dmg
+DMG     := build/Sightline-$(VERSION).dmg
 # Laid out under a neutral path: Finder's window layout stores a bookmark to the image it was made in.
-DMG_TMP := /tmp/sightline-blood-dmg
+DMG_TMP := /tmp/sightline-app-dmg
 
 .PHONY: run test smoke app dmg install pictures clean
 
@@ -23,7 +23,7 @@ test:
 smoke:    ## Opens the built program and checks how long loading takes
 	scripts/smoke.sh
 
-app:      ## build/Sightline Blood.app
+app:      ## build/Sightline.app
 	mkdir -p build
 	cd src && $(BLOOD) build --release -o ../build/sightline
 	rm -rf "$(APP)"
@@ -36,7 +36,7 @@ app:      ## build/Sightline Blood.app
 	codesign --force --sign - "$(APP)"
 	@echo "Built $(APP)"
 
-dmg: app  ## build/Sightline-Blood-<version>.dmg with a drag-to-Applications window
+dmg: app  ## build/Sightline-<version>.dmg with a drag-to-Applications window
 	rm -rf $(DMG_TMP) "$(DMG)"
 	mkdir -p $(DMG_TMP)/stage/.background
 	cp -R "$(APP)" $(DMG_TMP)/stage/

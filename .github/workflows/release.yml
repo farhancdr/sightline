@@ -84,7 +84,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           cd build
-          DMG="Sightline-Blood-$VERSION.dmg"
+          DMG="Sightline-$VERSION.dmg"
           shasum -a 256 "$DMG" > "$DMG.sha256"
           gh release create "v$VERSION" "$DMG" "$DMG.sha256" \
             --target "$GITHUB_SHA" \

@@ -70,9 +70,9 @@ dmg: universal  ## Shareable disk image: build/Sightline-<version>.dmg (ad-hoc s
 	@echo "Built $(DMG)"
 
 install: app    ## Copy the .app into /Applications
-	rm -rf /Applications/$(APP_NAME).app
-	cp -R $(APP) /Applications/
-	@echo "Installed /Applications/$(APP_NAME).app"
+	rm -rf "/Applications/$(APP_NAME) SwiftUI.app"
+	cp -R $(APP) "/Applications/$(APP_NAME) SwiftUI.app"
+	@echo "Installed /Applications/$(APP_NAME) SwiftUI.app"
 
 open: app
 	open $(APP)

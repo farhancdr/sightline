@@ -98,12 +98,12 @@ So Sightline does just those things, quickly.
 
 ## Install
 
-Download `Sightline-Blood-x.y.z.dmg` from [Releases](https://github.com/farhancdr/sightline/releases/latest), open it and
+Download `Sightline-x.y.z.dmg` from [Releases](https://github.com/farhancdr/sightline/releases/latest), open it and
 drag the app to Applications. It needs Apple Silicon and macOS 15 or later.
 
 Builds aren't notarized yet, so the first time you open a downloaded build, macOS blocks it. Allow it once
 via **System Settings → Privacy & Security → Open Anyway**, or run
-`xattr -dr com.apple.quarantine "/Applications/Sightline Blood.app"`. Builds you make locally aren't affected.
+`xattr -dr com.apple.quarantine /Applications/Sightline.app`. Builds you make locally aren't affected.
 
 Every push to `main` that changes the app publishes a new release automatically
 ([workflow](.github/workflows/release.yml)).
@@ -164,7 +164,7 @@ You need [Blood](https://github.com/anomalyco/blood) 0.0.28.
 make run ROOT=~/some/workspace   # build and open a folder
 make test                        # type check and unit tests
 make smoke                       # opens the built app; fails if loading takes over 3 s
-make app                         # build/Sightline Blood.app
+make app                         # build/Sightline.app
 make install                     # the same, into /Applications
 make dmg                         # DMG with a drag-to-Applications window (macOS may ask once to let it use Finder)
 make pictures                    # retakes this page's pictures on a made-up workspace

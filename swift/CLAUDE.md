@@ -16,7 +16,7 @@ make test         # swift test (all unit tests; LiveRootTests skips without SIGH
 make app          # release .app for this Mac's arch → build/Sightline.app
 make universal    # arm64 + x86_64 .app (built per arch, merged with lipo)
 make dmg          # universal DMG with the drag-to-Applications window → build/Sightline-<version>.dmg
-make install      # build/Sightline.app → /Applications
+make install      # build/Sightline.app → "/Applications/Sightline SwiftUI.app"
 SIGHTLINE_ROOT=~/some/workspace swift test --filter LiveRootTests   # smoke test on a real multi-repo root
 ```
 

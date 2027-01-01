@@ -20,7 +20,7 @@ plutil -replace CFBundleIdentifier -string $id "$app/Contents/Info.plist"; codes
 export HOME="$work/home" SHELL=/bin/zsh GIT_CONFIG_GLOBAL=/dev/null
 mine="$HOME/Library/Application Support/io.github.farhancdr.sightline.blood"; mkdir -p "$mine"; echo '{"terminal":false}' > "$mine/settings.json"
 swift=("$app/Contents/MacOS/Sightline" -rootPath "$root" -terminalVisible NO -ApplePersistenceIgnoreState YES)
-cp -R "build/Sightline Blood.app" "$work/Blood.app"
+cp -R build/Sightline.app "$work/Blood.app"
 blood=("$work/Blood.app/Contents/MacOS/Sightline" "$root")
 run() {   # name, seconds open, command...: 5 starts after one that doesn't count; the last stays open
     local name=$1; shift; "$bin/load" 0 "$@" >/dev/null
