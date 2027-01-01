@@ -1,7 +1,7 @@
 /// The file explorer.
 namespace sightline
 
-pub fn explorer(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+pub fn explorer(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
     let over = !a.tree.drop.is_empty() && a.tree.drop == a.repo_path()
     v.row("new", ui.Box { h: fixed(TREE_TOP), gap: 2.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(rgba(l, ACCENT, if over { 0.18 } else { 0.0 })) }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TREE_TOP - 1.0, a.set.panel_w, 1.0), fill: rgb(l, BORDER) })
@@ -14,7 +14,7 @@ pub fn explorer(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
     file_tree(a, l, mut v, h - TREE_TOP)
 }
 
-pub fn file_tree(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+pub fn file_tree(a: App, l: Skin, mut v: ui.View<Msg>, view: f32) {
     let rows = a.tree.rows()
     let scroll = clamp_scroll(a.tree.scroll, rows.len().to_f32() * TREE_ROW, view)
     let codes: Map<str, u8> = Map.new()
@@ -71,7 +71,7 @@ pub fn file_tree(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
 }
 
 /// `code`: a file's status letter, `*` for a folder with changes inside, 0 for nothing.
-priv fn tree_row(a: App, l: bool, mut v: ui.View<Msg>, i: u64, path: str, e: Entry, depth: u64, code: u8) {
+priv fn tree_row(a: App, l: Skin, mut v: ui.View<Msg>, i: u64, path: str, e: Entry, depth: u64, code: u8) {
     let on = a.tree.sel.contains(path)
     let here = a.hover == .Tree(i)
     let into = !a.tree.drop.is_empty() && a.tree.drop != a.repo_path() && (a.tree.drop == path || path.starts_with("${a.tree.drop}/"))

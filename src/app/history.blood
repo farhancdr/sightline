@@ -10,10 +10,10 @@ pub fn App.history_target(a: App) -> str {
 
 pub fn App.show_history(mut a: App, of: str) {
     if a.repo is .None { return }
+    // Someone who never touched the file would leave its list empty.
+    if !of.is_empty() { a.history_by = "" }
     a.history_of = of.clone()
-    a.history_scroll = 0.0
-    a.commits.clear()
-    a.drop_commit()
+    a.reload_history()
     a.panel = .History
     a.set.panel = true
     a.leave_tab()
@@ -21,6 +21,40 @@ pub fn App.show_history(mut a: App, of: str) {
     a.clear_doc()
     a.ask_log(0)
 }
+
+priv fn App.reload_history(mut a: App) {
+    a.history_scroll = 0.0
+    a.commits.clear()
+    a.drop_commit()
+}
+
+/// Only one author's commits, of the whole repo or the file being followed. "" shows everyone's again.
+pub fn App.show_author(mut a: App, name: str) {
+    if a.repo is .None || a.history_by == name { return }
+    a.history_by = name.clone()
+    a.reload_history()
+    if a.front() == .Commit { a.clear_doc() }
+    a.ask_log(0)
+}
+
+pub fn App.ask_authors(mut a: App) {
+    let .Some(repo) = a.repo else { return }
+    if a.panel != .History || !a.set.panel { a.show_panel(.History) }
+    a.authors.clear()
+    a.authors_loading = true
+    a.send(.Authors { repo, path: a.repo_path(), of: a.history_of.clone() })
+}
+
+/// The author list's rows: everyone, then the authors that match what is typed.
+pub fn App.author_rows(a: App) -> Vec<Option<u64>> {
+    let q = std.text.lower(a.query.trim())
+    let out: Vec<Option<u64>> = if q.is_empty() { [.None] } else { [] }
+    for i in 0..a.authors.len() { if q.is_empty() || std.text.lower(a.authors[i].name).contains(q) { out.push(.Some(i)) } }
+    out
+}
+
+/// What stands over the commits: the author, and the file being followed.
+pub fn App.history_top(a: App) -> f32 { BY_H + (if a.history_of.is_empty() { 0.0 } else { TOP_H }) }
 
 pub fn App.history_height(a: App) -> f32 {
     let n: f32 = 0.0
@@ -31,7 +65,7 @@ pub fn App.history_height(a: App) -> f32 {
 pub fn App.ask_log(mut a: App, skip: u64) {
     let .Some(repo) = a.repo else { return }
     if skip == 0 { a.log_loading = true }
-    a.send(.Log { repo, path: a.repo_path(), skip, of: a.history_of.clone() })
+    a.send(.Log { repo, path: a.repo_path(), skip, of: a.history_of.clone(), by: a.history_by.clone() })
 }
 
 pub fn App.open_first_commit(mut a: App) { if !a.commits.is_empty() { a.commit = .Some(0); a.open_the_commit(a.commits[0].clone()) } }
@@ -102,5 +136,5 @@ pub fn App.step_commit(mut a: App, down: bool) {
     let h = a.commit_heights()
     let y: f32 = 0.0
     for k in 0..next { y += h[k] }
-    a.history_scroll = in_view(a.history_scroll, y, h[next], a.win_h - PANEL_TOP - (if a.history_of.is_empty() { 0.0 } else { TOP_H }))
+    a.history_scroll = in_view(a.history_scroll, y, h[next], a.win_h - PANEL_TOP - a.history_top())
 }

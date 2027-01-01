@@ -2,6 +2,8 @@
 namespace sightline
 
 pub const FILES_W: f32 = 250.0
+/// The bar with the author.
+pub const BY_H: f32 = 30.0
 
 /// A second line for a long subject and one for its branch labels make a row taller.
 pub fn commit_h(c: Commit, panel_w: f32) -> f32 {
@@ -13,8 +15,9 @@ priv fn long_subject(c: Commit, panel_w: f32) -> bool { c.subject.len().to_f32()
 
 pub fn App.commit_heights(a: App) -> Vec<f32> { [commit_h(c, a.set.panel_w) for c in a.commits] }
 
-pub fn history(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
-    let view = if a.history_of.is_empty() { h } else { h - TOP_H }
+pub fn history(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
+    let view = std.f32.max(h - a.history_top(), 0.0)
+    author_bar(a, l, mut v)
     if !a.history_of.is_empty() {
         v.row("of", ui.Box { h: fixed(TOP_H), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(rgba(l, ACCENT, 0.08)) }) }) { mut v =>
             symbol(l, mut v, "i", "line.3.horizontal.decrease.circle.fill", 18.0, 14.0, ACCENT)
@@ -30,6 +33,7 @@ pub fn history(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
     v.col("log", ui.Box { w: .Fill, h: fixed(view), style: clip }) { mut v =>
         if a.commits.is_empty() {
             if a.log_loading { waiting(l, mut v, "", a.set.panel_w) }
+            else if !a.history_by.is_empty() { nothing(l, mut v, "person.crop.circle.badge.questionmark", "No commits", "Nothing by ${a.history_by}${if a.history_of.is_empty() { "" } else { " in ${a.history_of}" }}.", a.set.panel_w) }
             else if a.history_of.is_empty() { nothing(l, mut v, "clock.arrow.circlepath", "No commits yet", "", a.set.panel_w) }
             else { nothing(l, mut v, "clock.arrow.circlepath", "No commits", "Nothing committed touches ${a.history_of} yet.", a.set.panel_w) }
         }
@@ -44,6 +48,25 @@ pub fn history(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
     } }
 }
 
+/// Whose commits are listed; a click chooses someone else.
+priv fn author_bar(a: App, l: Skin, mut v: ui.View<Msg>) {
+    let on = !a.history_by.is_empty()
+    let color = if on { ACCENT } else { MUTED }
+    v.row("by", ui.Box { h: fixed(BY_H), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { bg: .Some(rgba(l, ACCENT, if on { 0.08 } else { 0.0 })) }) }) { mut v =>
+        v.row("who", ui.Box { w: .Hug, h: fixed(22.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgba(l, MUTED, 0.2)) }) }) { mut v =>
+            symbol(l, mut v, "i", if on { "person.fill" } else { "person.2" }, 18.0, 11.5, color)
+            let font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+            let shown = cut(mut v, if on { a.history_by } else { "Everyone" }, font, a.set.panel_w - 90.0, true)
+            v.text("t", shown, v.style(ui.Style { font, color: .Some(rgb(l, color)) }))
+            symbol(l, mut v, "d", "chevron.down", 10.0, 8.0, color)
+        }
+        v.on_click(.Open(.Authors))
+        tip_on(a, mut v, "Show one author's commits")
+        v.spacer("gap", .Fill, fixed(1.0))
+        if on { icon_button(a, mut v, "x", "xmark.circle.fill", "Show everyone's commits", MUTED, .HistoryBy("")) }
+    }
+}
+
 /// "HEAD -> main, origin/main, tag: v1" as short labels: HEAD green, tags yellow, the rest blue.
 pub fn ref_labels(refs: str) -> Vec<(str, u32)> {
     let out: Vec<(str, u32)> = []
@@ -55,7 +78,7 @@ pub fn ref_labels(refs: str) -> Vec<(str, u32)> {
     out
 }
 
-pub fn commit_row(a: App, c: Commit, l: bool, mut v: ui.View<Msg>, i: u64) {
+pub fn commit_row(a: App, c: Commit, l: Skin, mut v: ui.View<Msg>, i: u64) {
     let long = long_subject(c, a.set.panel_w)
     item_row(l, mut v, i, commit_h(c, a.set.panel_w), 6.0, a.commit == .Some(i), a.focus == .List, .SelectCommit(i)) { mut v =>
         v.col("lines", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -104,7 +127,7 @@ pub fn App.commit_head_h(a: App) -> f32 {
     54.0 + (if n > 0.0 { std.f32.min(n * 16.0, 90.0) + 6.0 } else { 0.0 })
 }
 
-pub fn commit_head(a: App, c: Commit, l: bool, mut v: ui.View<Msg>, w: f32) {
+pub fn commit_head(a: App, c: Commit, l: Skin, mut v: ui.View<Msg>, w: f32) {
     let h = a.commit_head_h()
     v.col("commit", ui.Box { w: fixed(w), h: fixed(h), gap: 6.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h - 1.0, w, 1.0), fill: rgb(l, BORDER) })
@@ -134,7 +157,7 @@ pub fn commit_head(a: App, c: Commit, l: bool, mut v: ui.View<Msg>, w: f32) {
     }
 }
 
-pub fn commit_list(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+pub fn commit_list(a: App, l: Skin, mut v: ui.View<Msg>, view: f32) {
     let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
     v.col("cfiles", ui.Box { w: fixed(FILES_W), h: fixed(view), style: st }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(FILES_W - 1.0, 0.0, 1.0, view), fill: rgb(l, BORDER) })

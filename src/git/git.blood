@@ -199,11 +199,21 @@ pub fn diff_of(repo: str, f: FileChange) -> Vec<u8> needs { std.sys.Process } fa
     }
 }
 
-/// `of`: only commits that touched this file or folder ("" for all). No `--follow`: it breaks `--skip` paging.
-pub fn log_of(repo: str, skip: u64, limit: u64, of: str = "") -> Vec<Commit> needs { std.sys.Process } fails { GitError } {
+/// `of`: only commits that touched this file or folder; `by`: only this author's ("" for all). No `--follow`: it breaks `--skip` paging.
+pub fn log_of(repo: str, skip: u64, limit: u64, of: str = "", by: str = "") -> Vec<Commit> needs { std.sys.Process } fails { GitError } {
     let args: Vec<str> = ["--literal-pathspecs", "log", "--format=${LOG_FORMAT}", "-n", "${limit}", "--skip=${skip}"]
+    if !by.is_empty() { args.push("--basic-regexp"); args.push("--author=${author_pattern(by)}") }
     if !of.is_empty() { args.push("--"); args.push(of.clone()) }
     parse_log(git(repo, args)?)
+}
+
+/// Who committed on this branch, or to this file or folder; none in a repo without commits.
+pub fn authors_of(repo: str, of: str = "") -> Vec<Author> needs { std.sys.Process } {
+    let args: Vec<str> = ["--literal-pathspecs", "shortlog", "-sne", "HEAD"]
+    if !of.is_empty() { args.push("--"); args.push(of.clone()) }
+    let out = git(repo, args) catch { _ => return [] }
+    let me = match try git(repo, ["config", "user.name"]) { .Ok(b) => text_of(b).trim().clone(), .Err(_) => "" }
+    parse_authors(out, me)
 }
 
 /// Commits on HEAD that aren't on its upstream; none without an upstream.

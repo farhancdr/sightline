@@ -1,7 +1,7 @@
 /// The box that asks, and the one-line prompt.
 namespace sightline
 
-pub fn prompt_box(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+pub fn prompt_box(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, h: f32) {
     let title = match a.prompt { .NewFile => "New file", .NewFolder => "New folder", .Rename => "Rename", .GoLine => "Go to line" }
     let hint = match a.prompt { .GoLine => "120 or 120:5", .Rename => "Name", _ => "Path inside the repository, e.g. src/a.ts" }
     v.col("shade", ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.45)) }), align: .Center, pad: ui.Insets { left: 0.0, top: 110.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -15,7 +15,7 @@ pub fn prompt_box(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-pub fn question(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+pub fn question(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, h: f32) {
     let title = ""
     let detail = ""
     let yes = ""

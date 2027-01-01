@@ -1,7 +1,7 @@
 /// The folders opened before (⌃R).
 namespace sightline
 
-pub fn folder_picks(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+pub fn folder_picks(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
     let list = a.folder_rows()
     if list.is_empty() { note(l, mut v, if a.query.trim().is_empty() { "No other folders yet. ⌘O opens one." } else { "No matching folders" }, 540.0); return }
     v.text("recent", "RECENTLY OPENED", text_style(l, mut v, 10.0, ui.FACE_SEMIBOLD, MUTED))

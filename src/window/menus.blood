@@ -106,6 +106,7 @@ pub fn App.menu_items(a: App) -> Vec<MenuItem> {
         item("View/Theme", "System", "", "", .SetTheme("system"), s.theme != "light" && s.theme != "dark")
         item("View/Theme", "Light", "", "", .SetTheme("light"), s.theme == "light")
         item("View/Theme", "Dark", "", "", .SetTheme("dark"), s.theme == "dark")
+        gap("View/Theme")
         item("View", "Toggle Theme", "cs", "t", .Theme)
         item("View/Terminal Colors", "Dark", "", "", .SetTermColors("dark"), s.term_colors != "light" && s.term_colors != "app")
         item("View/Terminal Colors", "Light", "", "", .SetTermColors("light"), s.term_colors == "light")
@@ -117,6 +118,7 @@ pub fn App.menu_items(a: App) -> Vec<MenuItem> {
         gap("Repository")
         item("Repository", "Commit Staged Changes", "c", "enter", .Commit)
         item("Repository", "Switch Branch…", "", "", .Open(.Branches))
+        item("Repository", "Filter History by Author…", "", "", .Open(.Authors))
         gap("Repository")
         item("Repository", "Toggle Reviewed", "co", "v", .ToggleReviewed)
         item("Repository", "Show File History", "cs", "h", .FileHistory(true))
@@ -124,6 +126,10 @@ pub fn App.menu_items(a: App) -> Vec<MenuItem> {
         item("Repository", "Open in ${a.editor_name()}", "cs", "e", .OpenExternal)
     ]
     for i in move more { list.push(move i) }
+    for light in [true, false] {
+        list.push(MenuItem { place: "View/Theme", title: if light { "Light Themes" } else { "Dark Themes" }, mods: "h" })
+        for k in SKINS { if k.2 == light { list.push(item("View/Theme", k.1, "", "", .SetTheme(k.0.clone()), s.skin(light) == (skin_named(k.0) ?? Skin {}))) } }
+    }
     for e in a.editors { list.push(item("Repository/Preferred Editor", e, "", "", .SetEditor(e.clone()), e == a.editor_name())) }
     let last: Vec<MenuItem> = [
         item("Repository", "Reveal in Finder", "co", "r", .Reveal)
@@ -185,7 +191,8 @@ pub fn App.context_items(a: App, c: Ctx) -> Vec<MenuItem> {
         }
         .Commit(i) => {
             if i >= a.commits.len() { return [] }
-            [item("", "Copy Commit Hash", "", "", .CopyText(a.commits[i].sha.clone())), item("", "Copy Subject", "", "", .CopyText(a.commits[i].subject.clone()))]
+            [item("", "Copy Commit Hash", "", "", .CopyText(a.commits[i].sha.clone())), item("", "Copy Subject", "", "", .CopyText(a.commits[i].subject.clone())), gap("")
+                if a.history_by.is_empty() { item("", "Only Commits by ${a.commits[i].author}", "", "", .HistoryBy(a.commits[i].author.clone())) } else { item("", "Show Everyone's Commits", "", "", .HistoryBy("")) }]
         }
         .Tree => {
             let list: Vec<MenuItem> = [item("", "New File…", "", "", .Prompt(.NewFile)), item("", "New Folder…", "", "", .Prompt(.NewFolder))]

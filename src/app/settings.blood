@@ -5,6 +5,9 @@ namespace sightline
 pub struct Settings {
     /// "system", "light" or "dark".
     pub theme: str = "system"
+    /// The themes used while the window is light and while it is dark (`SKINS`).
+    pub light_theme: str = "github-light"
+    pub dark_theme: str = "github-dark"
     /// "folder", "recent", "opened" or "changes".
     pub sort: str = "folder"
     pub only_changed: bool = false
@@ -41,6 +44,8 @@ pub struct Settings {
 /// Takes over what is the same in every window. Folder, panels and column widths stay each window's own.
 pub fn Settings.adopt(mut s: Settings, from: Settings) {
     s.theme = from.theme.clone()
+    s.light_theme = from.light_theme.clone()
+    s.dark_theme = from.dark_theme.clone()
     s.term_colors = from.term_colors.clone()
     s.vim = from.vim
     s.blame = from.blame

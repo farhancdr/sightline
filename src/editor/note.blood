@@ -101,7 +101,7 @@ priv fn note_at(e: Edit, rows: Vec<(u64, u64)>, row: u64, col: u64) -> u64 {
     std.num.min(e.at_column(e.line_of(r.0), e.column(r.0) + col), r.1)
 }
 
-pub fn note_box(a: App, l: bool, mut v: ui.View<Msg>, hint: str) {
+pub fn note_box(a: App, l: Skin, mut v: ui.View<Msg>, hint: str) {
     let h = a.note_h()
     let w = a.set.panel_w - 20.0
     let e = a.note

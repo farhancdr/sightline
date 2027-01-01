@@ -1,7 +1,7 @@
 /// Parsers for `git log` and `--name-status -z` (port of `LogParser`).
 namespace sightline
 
-pub const LOG_FORMAT: str = "%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%D%x1f%s%x1e"
+pub const LOG_FORMAT: str = "%H%x1f%h%x1f%aN%x1f%aE%x1f%at%x1f%P%x1f%D%x1f%s%x1e"
 
 pub struct Commit {
     pub sha: str
@@ -41,6 +41,40 @@ pub fn parse_log(out: [u8]) -> Vec<Commit> {
         at = end + 1
     }
     commits
+}
+
+/// Someone who committed here. One name with several addresses is one person.
+pub struct Author { pub name: str, pub commits: u64, pub mine: bool = false }
+
+/// `git shortlog -sne`: "  12\tJane Doe <jane@x.io>". You come first, then who committed most.
+pub fn parse_authors(out: [u8], me: str) -> Vec<Author> {
+    let all: Vec<Author> = []
+    let at: Map<str, u64> = Map.new()
+    for l in text_of(out).split("\n") {
+        let .Some(tab) = std.bytes.find_byte_opt(l, '\t') else { continue }
+        let end = l.len()
+        for i in tab + 1..l.len() { if l.byte(i) == '<' { end = i } }
+        let name = l[tab + 1..end].trim().clone()
+        let n = std.num.parse_i64(l[0..tab].trim()) ?? 0
+        if name.is_empty() || n <= 0 { continue }
+        match at.get_view(name) {
+            .Some(i) => all[i].commits += n.to_u64()
+            .None => { let _ = at.insert(name.clone(), all.len()); all.push(Author { name: name.clone(), commits: n.to_u64(), mine: name == me }) }
+        }
+    }
+    all.sort_by({ a, b => if a.mine != b.mine { if a.mine { .Less } else { .Greater } } else { b.commits.cmp(a.commits) } })
+    all
+}
+
+/// A pattern for `git log --author` that matches this whole name and nothing else.
+pub fn author_pattern(name: str) -> str {
+    let out: Vec<u8> = ['^']
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '\\' || c == '.' || c == '[' || c == '*' || c == '^' || c == '$' { out.push('\\') }
+        out.push(c)
+    }
+    "${text_of(out)} <"
 }
 
 /// `M\0path\0` or `R100\0old\0new\0`.

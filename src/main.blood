@@ -16,7 +16,7 @@ pub fn main() -> u8 {
         // Opened from Finder there is no folder argument: go back to the last one.
         if o.root.is_empty() && !set.root.is_empty() && (root == "/" || root == home) { root = set.root.clone() }
         if o.root.is_empty() && root == "/" { root = "" }
-        if o.theme.len() > 0 { set.theme = o.theme.clone() }
+        if o.theme.len() > 0 { if skin_named(o.theme) is .Some(k) { set.take_skin(k); set.theme = if k.light() { "light" } else { "dark" } } else { set.theme = o.theme.clone() } }
         run_window(o, root, began, set, home, dark, std.sys.Env.var("SHELL") ?? "/bin/zsh")
     }
 }

@@ -6,7 +6,7 @@ namespace sightline
 pub enum Panel { Changes, Files, History, Search }
 
 @derive(Copy, Eq, Show)
-pub enum Overlay { None, Files, Branches, Folders, Ask, Prompt, Picture }
+pub enum Overlay { None, Files, Branches, Folders, Authors, Ask, Prompt, Picture }
 
 pub const ROW: f32 = 18.0
 pub const DIFF_INSET: f32 = 4.0
@@ -106,6 +106,10 @@ pub struct App {
     pub history_scroll: f32 = 0.0
     /// History of one file or folder (repo-relative), "" for the whole repo.
     pub history_of: str = ""
+    /// Only this author's commits, "" for everyone's.
+    pub history_by: str = ""
+    pub authors: Vec<Author> = []
+    pub authors_loading: bool = false
     pub unpushed: Set<str> = Set.new()
     pub overlay: Overlay = .None
     pub query: str = ""

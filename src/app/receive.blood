@@ -50,8 +50,8 @@ pub fn App.receive(mut a: App, move done: Done) {
                 }
             } else { a.scroll_y = clamp_scroll(a.scroll_y, a.content_height(), a.diff_view) }
         }
-        .Log { repo, skip, of, commits, unpushed } => {
-            if a.repo != .Some(repo) || of != a.history_of { return }
+        .Log { repo, skip, of, by, commits, unpushed } => {
+            if a.repo != .Some(repo) || of != a.history_of || by != a.history_by { return }
             if skip == 0 { a.unpushed.clear(); for u in unpushed { let _ = a.unpushed.insert(u.clone()) } }
             if skip == 0 { a.commits.clear(); a.commit = .None; a.log_loading = false }
             if skip == a.commits.len() { for c in commits { a.commits.push(c.clone()) } }
@@ -61,6 +61,7 @@ pub fn App.receive(mut a: App, move done: Done) {
             if sha.is_empty() { if a.front() == .Commit { a.open_first_commit() }; return }
             for i in 0..a.commits.len() { if a.commits[i].sha == sha { a.commit = .Some(i) } }
         }
+        .Authors { repo, of, authors } => { if a.repo == .Some(repo) && of == a.history_of { a.authors = move authors; a.authors_loading = false; if a.overlay == .Authors { a.search() } } }
         .Files { sha, files, body } => {
             if a.open_commit is .Some(c) && c.sha == sha { a.commit_files = move files; a.commit_body = move body; a.got_commit_files() }
         }

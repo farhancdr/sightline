@@ -94,7 +94,7 @@ pub fn App.zoom_cmd(mut a: App, c: ZoomCmd) {
     a.zoom = move z
 }
 
-pub fn draw_zoom(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+pub fn draw_zoom(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, h: f32) {
     let z = a.zoom
     v.stack("zoom", ui.Box { w: fixed(w), h: fixed(h), style: v.style(ui.Style { overlay: true, bg: .Some(rgb(l, CANVAS)), clip_children: true }) }) { mut v =>
         if ready(a.pics, z.key) is .Some(i) {

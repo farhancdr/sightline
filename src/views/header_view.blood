@@ -2,7 +2,7 @@
 namespace sightline
 
 /// "Copied …" and the like, cut at its start.
-priv fn toast(a: App, l: bool, mut v: ui.View<Msg>, room: f32) -> f32 {
+priv fn toast(a: App, l: Skin, mut v: ui.View<Msg>, room: f32) -> f32 {
     if a.notice.is_empty() || room < 60.0 { return 0.0 }
     let font = ui.Font.sized(11.0, ui.FACE_REGULAR)
     let text = cut(mut v, a.notice, font, std.f32.min(room, 380.0) - 22.0)
@@ -41,7 +41,7 @@ pub fn language_name(path: str) -> str {
 }
 
 /// Over an open file, whether its text or its diff shows.
-priv fn file_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+priv fn file_head(a: App, l: Skin, mut v: ui.View<Msg>, w: f32) {
     let path = a.tabs.active
     let rel = a.short_path(path)
     let changed = a.change_of(rel).is_some()
@@ -97,7 +97,7 @@ priv fn file_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
 priv fn diff_tools_w(a: App) -> f32 { (if a.doc.message.is_empty() && !a.doc_title.is_empty() { 148.0 } else { 0.0 }) + 66.0 + (if a.doc.truncated { 100.0 } else { 0.0 }) }
 
 /// Counts, previous / next change, and side by side or inline.
-priv fn diff_tools(a: App, l: bool, mut v: ui.View<Msg>) {
+priv fn diff_tools(a: App, l: Skin, mut v: ui.View<Msg>) {
     if a.doc.message.is_empty() && !a.doc_title.is_empty() {
         if a.doc.truncated && !a.sel_path.is_empty() && !a.full_diff { chip(l, mut v, "full", "Show full diff", true, .ShowFull) }
         v.text("adds", "+${a.doc.additions}", text_style(l, mut v, 11.5, ui.FACE_SEMIBOLD, ADDED))
@@ -111,7 +111,7 @@ priv fn diff_tools(a: App, l: bool, mut v: ui.View<Msg>) {
 }
 
 /// Icon, name and folder of the file a diff is about; answers the width it took.
-priv fn diff_title(a: App, l: bool, mut v: ui.View<Msg>, path: str, room: f32) -> f32 {
+priv fn diff_title(a: App, l: Skin, mut v: ui.View<Msg>, path: str, room: f32) -> f32 {
     let bold = ui.Font.sized(12.5, ui.FACE_MEDIUM)
     let small = ui.Font.sized(11.0, ui.FACE_REGULAR)
     let name = cut(mut v, base_name(path), bold, std.f32.max(room, 60.0), true)
@@ -124,7 +124,7 @@ priv fn diff_title(a: App, l: bool, mut v: ui.View<Msg>, path: str, room: f32) -
 }
 
 /// Over the diff of a working-tree change.
-priv fn diff_head(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+priv fn diff_head(a: App, l: Skin, mut v: ui.View<Msg>, w: f32) {
     v.row("head", ui.Box { w: fixed(w), h: fixed(TOP_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, TOP_H - 1.0, w, 1.0), fill: rgb(l, BORDER) })
         if a.sel_path.is_empty() { return }

@@ -7,6 +7,8 @@ priv struct Options {
     select: str = ""
     query: str = ""
     history: bool = false
+    /// The author whose commits History shows.
+    by: str = ""
     repo: str = ""
     inline: bool = false
     ready: bool = false
@@ -16,7 +18,7 @@ priv struct Options {
     grep: str = ""
     /// The pointer on a row, like "row:3", "tree:2" or "line:5"; the row's tooltip is its text after a comma.
     hover: str = ""
-    /// "files", "branches" or "folders".
+    /// "files", "branches", "folders" or "authors".
     picker: str = ""
     /// How far down the Markdown preview is.
     scroll: str = ""
@@ -36,6 +38,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--shot" => { o.shot = value; i += 1 }
             "--select" => { o.select = value; i += 1 }
             "--repo" => { o.repo = value; i += 1 }
+            "--by" => { o.by = value; i += 1 }
             "--query" => { o.query = value; i += 1 }
             "--theme" => { o.theme = value; i += 1 }
             "--open" => { o.open = value; i += 1 }
@@ -93,7 +96,8 @@ priv fn stage_view(mut a: App, o: Options) {
     if !o.term.is_empty() { a.set.terminal = true; a.term_in.push(.Commit { text: "${o.term}\r", composed: false }) }
     if o.preview { a.set.preview = true }
     if o.history { a.update(.ShowPanel(.History)) }
-    if o.picker == "branches" { a.update(.Open(.Branches)) } else if o.picker == "files" { a.update(.Open(.Files)) } else if o.picker == "folders" { a.update(.Open(.Folders)) }
+    if !o.by.is_empty() { a.update(.HistoryBy(o.by.clone())) }
+    if o.picker == "branches" { a.update(.Open(.Branches)) } else if o.picker == "files" { a.update(.Open(.Files)) } else if o.picker == "folders" { a.update(.Open(.Folders)) } else if o.picker == "authors" { a.update(.Open(.Authors)) }
     if !o.hover.is_empty() {
         let parts = o.hover.split(":")
         let n = if parts.len() > 1 { number(parts[1]) } else { 0 }

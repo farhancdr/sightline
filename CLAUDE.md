@@ -62,6 +62,8 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
 - While a question (`overlay == .Ask`) is open, keys reach only its own buttons: give one the keyboard with `Focus.Answer`.
 - A list or question over the window (`shade`) keeps keys from `shortcuts`: say esc again inside it with `v.key(.Escape, …)`.
 - Column widths live in `Settings` (`side_w`, `panel_w`), each with a `GRIP` wide edge after it; `SIDE_W`/`PANEL_W` are only the defaults.
+- Colors: views name a color by its GitHub Dark value (`rgb(l, MUTED)`), and `l: Skin` turns it into the theme's (`views/skins.blood`). A new theme is
+  one row in `SKINS` and one in `SKIN_COLORS`; a new color needs a role in `role_of` and its light value in `light_of`, else themes show it as is.
 - Drawing: `v.paint_rect`/`paint_text` come before a node's children, a node takes one `on_input`, and `v.stack` lays children over
   each other. An overlay needs its own `Focus` (as `Zoom`): what was focused below it otherwise keeps getting the keys, esc too.
 - Markdown pictures: `sort_pictures` asks for what the page needs, a worker decodes (`Pictures` in `mac_ui.m`), `window/tend.blood` uploads,
@@ -72,7 +74,7 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
   date) and are laid out as an `MdPage`, so they load, scroll and zoom like the pictures of a Markdown page; only PDF pages near the view are decoded.
   A table keeps where its records start and reads the cells on screen from the text. SVG and CSV switch to their source (`Settings.source`).
 - `Fs.write` creates new files owner-only (0600); use `make_file`.
-- `--shot out.png` plus `--repo --select --open --panel --theme --term --hover row:0 --picker files|branches|folders|picture --scroll …` puts the window in a given state for a picture.
+- `--shot out.png` plus `--repo --select --open --panel --theme --term --hover row:0 --history --by NAME --picker files|branches|folders|authors|picture --scroll …` puts the window in a given state for a picture.
   Without `--shot`, `--repo`/`--open` work in the normal window; `--glide` scrolls it by itself for `swift/bench/load.sh`. A pass through
   the window loop is not a drawn frame: count frames with `MacUi.shown`.
 - Git is always the `git` CLI. Pull is `--ff-only` and push never forces; surface git's error.

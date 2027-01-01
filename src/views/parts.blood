@@ -32,7 +32,7 @@ pub fn file_icon(name: str) -> str {
     }
 }
 
-pub fn symbol(l: bool, mut v: ui.View<Msg>, key: str, name: str, box_w: f32, size: f32, color: u32, alpha: f32 = 1.0) {
+pub fn symbol(l: Skin, mut v: ui.View<Msg>, key: str, name: str, box_w: f32, size: f32, color: u32, alpha: f32 = 1.0) {
     v.system_symbol(key, name, box_w, size, 1, .Color { color: rgba(l, color, alpha) })
 }
 
@@ -57,7 +57,7 @@ pub fn tip_on(a: App, mut v: ui.View<Msg>, text: str) {
 
 /// A button that is only a system icon. `name` is its tooltip and what VoiceOver says.
 pub fn icon_button(a: App, mut v: ui.View<Msg>, key: str, name: str, help: str, color: u32, move msg: Msg, w: f32 = 24.0, size: f32 = 13.0) {
-    let l = a.light
+    let l = a.skin()
     let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgba(l, MUTED, 0.2)) })
     v.row(key, ui.Box { w: fixed(w), h: fixed(std.f32.min(w, 22.0)), align: .Center, justify: .Center, style: st }) { mut v =>
         symbol(l, mut v, "i", name, 18.0, size, color)
@@ -69,7 +69,7 @@ pub fn icon_button(a: App, mut v: ui.View<Msg>, key: str, name: str, help: str, 
 
 /// An icon with a short label, for buttons in headers. An empty label leaves only the icon.
 pub fn label_button(a: App, mut v: ui.View<Msg>, key: str, name: str, label: str, help: str, color: u32, move msg: Msg) {
-    let l = a.light
+    let l = a.skin()
     let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgba(l, MUTED, 0.2)) })
     v.row(key, ui.Box { w: .Hug, h: fixed(22.0), gap: 3.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0), style: st }) { mut v =>
         if !name.is_empty() { symbol(l, mut v, "i", name, 16.0, 12.5, color) }
@@ -82,13 +82,13 @@ pub fn label_button(a: App, mut v: ui.View<Msg>, key: str, name: str, label: str
 
 /// Joined buttons of which one is on, like a segmented control. Each is (symbol or text, tooltip).
 pub fn segments(a: App, mut v: ui.View<Msg>, key: str, parts: Vec<(str, str)>, on: u64, icons: bool, move msgs: Vec<Msg>) {
-    let l = a.light
+    let l = a.skin()
     let st = v.style(ui.Style { radius: 6.0, bg: .Some(rgba(l, MUTED, 0.14)), pad: ui.Insets.all(2.0) })
     v.row(key, ui.Box { w: .Hug, h: fixed(24.0), gap: 1.0, align: .Center, style: st }) { mut v =>
         let i: u64 = 0
         for m in move msgs {
             let mine = i == on
-            let pill = v.style(ui.Style { radius: 4.5, bg: .Some(if mine { rgba(l, if l { 0x0D1117 } else { MUTED }, if l { 1.0 } else { 0.35 }) } else { rgba(l, MUTED, 0.0) }), hover_bg: .Some(rgba(l, MUTED, if mine { 0.35 } else { 0.15 })) })
+            let pill = v.style(ui.Style { radius: 4.5, bg: .Some(if mine { rgba(l, if l.light() { 0x0D1117 } else { MUTED }, if l.light() { 1.0 } else { 0.35 }) } else { rgba(l, MUTED, 0.0) }), hover_bg: .Some(rgba(l, MUTED, if mine { 0.35 } else { 0.15 })) })
             v.row_ix(i, ui.Box { w: .Hug, h: fixed(20.0), align: .Center, pad: ui.Insets.xy(if icons { 5.0 } else { 8.0 }, 0.0), style: pill }) { mut v =>
                 if icons { symbol(l, mut v, "i", parts[i].0, 16.0, 12.0, if mine { TEXT } else { MUTED }) }
                 else { v.text("t", parts[i].0, text_style(l, mut v, 11.5, ui.FACE_MEDIUM, if mine { TEXT } else { MUTED })) }
@@ -103,13 +103,13 @@ pub fn segments(a: App, mut v: ui.View<Msg>, key: str, parts: Vec<(str, str)>, o
 
 pub fn draw_tip(a: App, mut v: ui.View<Msg>, w: f32, h: f32) {
     if !a.tip.shown || a.tip.text.is_empty() { return }
-    let l = a.light
+    let l = a.skin()
     let font = ui.Font.sized(11.5, ui.FACE_REGULAR)
     let tw = std.f32.min(v.measure_text(a.tip.text, font) + 16.0, w - 12.0)
     let x = std.f32.max(std.f32.min(a.tip.x, w - tw - 6.0), 6.0)
     let y = if a.tip.y + 26.0 > h { a.tip.y - 54.0 } else { a.tip.y }
     v.col("tip", ui.Box { w: fixed(w), h: fixed(h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
-        let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if l { 0xFFFFFF } else { 0x2A313C }, 1.0)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 5.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.25, clip_children: true })
+        let st = v.style(ui.Style { bg: .Some(rgb(l, 0x2A313C)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 5.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.25, clip_children: true })
         v.row("b", ui.Box { w: fixed(tw), h: fixed(24.0), style: st }) { mut v =>
             let _ = v.paint_text(a.tip.text, ui.PaintText { at: ui.Rect.new(8.0, 4.0, 4000.0, 16.0), color: rgb(l, TEXT), font })
         }
@@ -141,7 +141,7 @@ pub fn kept(text: str, marks: Vec<u64>, n: u64, middle: bool) -> str {
 }
 
 /// A file's name, struck through when the file was deleted.
-pub fn file_name(l: bool, mut v: ui.View<Msg>, name: str, size: f32, color: u32, gone: bool, room: f32) -> f32 {
+pub fn file_name(l: Skin, mut v: ui.View<Msg>, name: str, size: f32, color: u32, gone: bool, room: f32) -> f32 {
     let font = ui.Font.sized(size, ui.FACE_REGULAR)
     let shown = cut(mut v, name, font, room, true)
     let w = v.measure_text(shown, font) + 1.0

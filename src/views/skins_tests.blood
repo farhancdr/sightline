@@ -1,0 +1,77 @@
+/// The themes: that each can be read, and how one is chosen.
+namespace sightline
+
+/// WCAG contrast of two colors.
+priv fn contrast(a: u32, b: u32) -> f32 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+priv fn luminance(hex: u32) -> f32 { channel(hex >> 16) * 0.2126 + channel(hex >> 8) * 0.7152 + channel(hex) * 0.0722 }
+
+priv fn channel(hex: u32) -> f32 {
+    let c = (hex & 255).to_f32() / 255.0
+    if c <= 0.03928 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+test "themes: text, marks, code and buttons can be read in each" {
+    for n in 0..SKINS.len() {
+        let c = SKIN_COLORS[n]
+        for under in 0..2u64 {
+            assert contrast(c[4], c[under]) >= 7.0 && contrast(c[5], c[under]) >= 4.5
+            for k in 6..19u64 { if k != 12 { assert contrast(c[k], c[under]) >= 3.3 } }
+        }
+        assert contrast(0xFFFFFF, c[12]) >= 4.5
+    }
+}
+
+test "themes: light ones are light, names are used once" {
+    let seen: Set<str> = Set.new()
+    for n in 0..SKINS.len() {
+        assert (luminance(SKIN_COLORS[n][0]) > 0.5) == SKINS[n].2
+        assert seen.insert(SKINS[n].0.clone()) && seen.insert(SKINS[n].1.clone())
+    }
+    assert SKINS[GITHUB_LIGHT].0 == "github-light" && SKINS[GITHUB_DARK].0 == "github-dark"
+}
+
+test "themes: GitHub's table says what the code says" {
+    for hex in [CANVAS, SIDEBAR, BORDER, TEXT, MUTED, ACCENT, ADDED, MODIFIED, DELETED, CONFLICT, RENAMED] {
+        let found = false
+        for k in 0..19u64 { if SKIN_COLORS[GITHUB_DARK][k] == hex && SKIN_COLORS[GITHUB_LIGHT][k] == light_of(hex) { found = true } }
+        assert found
+    }
+}
+
+test "themes: choosing one shows it at once" {
+    let a = App { light: true }
+    a.set.theme = "light"
+    a.update(.SetTheme("dracula"))
+    assert a.set.theme == "dark" && a.set.dark_theme == "dracula" && a.set.light_theme == "github-light"
+    a.light = false
+    assert SKINS[a.skin().n].0 == "dracula"
+}
+
+test "themes: following macOS keeps one for light and one for dark" {
+    let a = App { light: true }
+    a.update(.SetTheme("nord"))
+    a.update(.SetTheme("solarized-light"))
+    assert a.set.theme == "system" && SKINS[a.skin().n].0 == "solarized-light"
+    a.light = false
+    assert SKINS[a.skin().n].0 == "nord"
+}
+
+test "themes: an unknown or misplaced name falls back to GitHub" {
+    let s = Settings { dark_theme: "gone", light_theme: "nord" }
+    assert s.skin(false).n == GITHUB_DARK && s.skin(true).n == GITHUB_LIGHT
+}
+
+test "themes: a dark terminal uses the dark theme, also in a light window" {
+    let a = App { light: true }
+    a.set.dark_theme = "nord"
+    assert SKINS[a.term_skin().n].0 == "nord"
+    a.set.term_colors = "app"
+    assert a.term_skin().light()
+}
+
+test "themes: blending two colors" { assert blend(0x000000, 0xFF8040, 50) == 0x7F4020 && blend(0x123456, 0xFFFFFF, 0) == 0x123456 }

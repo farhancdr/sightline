@@ -61,6 +61,8 @@ So Sightline does just those things, quickly.
   Click it to open that commit.
 - **History**: every repo's commits with branch/tag labels and an "unpushed" badge, the full message, the files
   each commit changed, and a whole-file diff per file. This is how you review what the agent already committed.
+  **Who changed what**: click "Everyone" over the commits and pick an author, or right-click a commit
+  (*Only Commits by…*). It works for one file's history too.
   **History of one file or folder**: right-click it in the explorer or Changes list, or click the clock icon
   above an open file.
 - Stage, unstage and discard per file or per section, then **Commit** or **Commit (No Verify)**. Git hooks
@@ -90,7 +92,9 @@ So Sightline does just those things, quickly.
 
 **Light**
 - Native, a download of a few MB, no Electron, no extensions, no language servers, no indexing of `node_modules`.
-- GitHub Light/Dark themed (System, Light or Dark).
+- **14 color themes** (View → Theme, or the toolbar): GitHub, One, Solarized, Catppuccin and Gruvbox in light and dark,
+  plus Rosé Pine Dawn, Dracula, Nord and Tokyo Night. Pick one for light and one for dark; *System* follows macOS between
+  them. Code, diffs, Markdown and the terminal follow.
 
 ## Screenshots
 

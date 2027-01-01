@@ -81,7 +81,7 @@ pub fn App.commit_now(mut a: App, hooks: bool) {
 
 /// ↑/↓ through the Changes list, keeping the row in view.
 pub fn App.step_selection(mut a: App, down: bool) {
-    if a.overlay == .Files || a.overlay == .Branches || a.overlay == .Folders { a.update(.MovePick(down)); return }
+    if a.overlay == .Files || a.overlay == .Branches || a.overlay == .Folders || a.overlay == .Authors { a.update(.MovePick(down)); return }
     if a.focus == .Repos { a.step_repo(down); return }
     if a.focus == .Files && a.front() == .Commit {
         let next = match a.commit_file { .Some(i) => if down { i + 1 } else if i > 0 { i - 1 } else { 0 }, .None => 0 }

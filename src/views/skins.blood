@@ -1,0 +1,101 @@
+/// The color themes. Code names a color by its GitHub Dark value (`CANVAS`, `TEXT`, …); a theme says what it is instead.
+namespace sightline
+
+/// One of `SKINS`.
+@derive(Copy, Eq, Show)
+pub struct Skin { pub n: u64 = 6 }
+
+/// Key in the settings, name in the menu, and whether it is a light one.
+pub const SKINS: [(str, str, bool); 14] = [
+    ("github-light", "GitHub Light", true)
+    ("one-light", "One Light", true)
+    ("solarized-light", "Solarized Light", true)
+    ("catppuccin-latte", "Catppuccin Latte", true)
+    ("gruvbox-light", "Gruvbox Light", true)
+    ("rose-pine-dawn", "Rosé Pine Dawn", true)
+    ("github-dark", "GitHub Dark", false)
+    ("one-dark", "One Dark", false)
+    ("dracula", "Dracula", false)
+    ("nord", "Nord", false)
+    ("tokyo-night", "Tokyo Night", false)
+    ("catppuccin-mocha", "Catppuccin Mocha", false)
+    ("gruvbox-dark", "Gruvbox Dark", false)
+    ("solarized-dark", "Solarized Dark", false)
+]
+
+/// In this order: canvas, sidebar, card, border, text, muted, accent, added, modified, deleted, conflict, renamed,
+/// button (under white text), then code: keyword, string, number, type, function; and the terminal's cyan.
+pub const SKIN_COLORS: [[u32; 19]; 14] = [
+    [0xFFFFFF, 0xF6F8FA, 0xFFFFFF, 0xD1D9E0, 0x1F2328, 0x59636E, 0x0969DA, 0x1A7F37, 0x9A6700, 0xD1242F, 0xBC4C00, 0x8250DF, 0x0969DA, 0xCF222E, 0x0A3069, 0x0550AE, 0x953800, 0x8250DF, 0x1B7C83]
+    [0xFAFAFA, 0xF0F0F1, 0xFFFFFF, 0xD4D4D8, 0x383A42, 0x5F616B, 0x3A6FE0, 0x3E8A3D, 0x986801, 0xD1383B, 0xB5541C, 0xA626A4, 0x3A6FE0, 0xA626A4, 0x3E8A3D, 0x986801, 0xA06E00, 0x3A6FE0, 0x0A7C9E]
+    [0xFDF6E3, 0xF4ECD8, 0xFFFBF0, 0xDDD3BA, 0x3B4F56, 0x586E75, 0x1F78BD, 0x6B7A00, 0x9A7200, 0xD1302D, 0xC04A16, 0x6068BE, 0x1F78BD, 0x6B7A00, 0x1F857D, 0xC92D78, 0x9A7200, 0x1F78BD, 0x1F857D]
+    [0xEFF1F5, 0xE6E9EF, 0xFFFFFF, 0xCCD0DA, 0x43465C, 0x5A5D74, 0x1E66F5, 0x34841F, 0xA8650A, 0xD20F39, 0xC94F0A, 0x8839EF, 0x1E66F5, 0x8839EF, 0x34841F, 0xC94F0A, 0xA8650A, 0x1E66F5, 0x137A80]
+    [0xFBF1C7, 0xF2E5BC, 0xFFF9E0, 0xD5C4A1, 0x3C3836, 0x665C54, 0x076678, 0x6F6A0E, 0x9A6207, 0xB0100A, 0xAF3A03, 0x8F3F71, 0x076678, 0xB0100A, 0x6F6A0E, 0x8F3F71, 0x9A6207, 0x427B58, 0x427B58]
+    [0xFAF4ED, 0xF2E9E1, 0xFFFAF3, 0xDFDAD9, 0x4A4570, 0x65617C, 0x2F6F8C, 0x3F7D5A, 0xA96A10, 0xB4506E, 0xB8553F, 0x7D67A0, 0x2F6F8C, 0x2F6F8C, 0xA96A10, 0xB8553F, 0x3F8290, 0x7D67A0, 0x3F8290]
+    [0x0D1117, 0x010409, 0x161B22, 0x3D444D, 0xE6EDF3, 0x9198A1, 0x4493F8, 0x3FB950, 0xD29922, 0xF85149, 0xDB6D28, 0xAB7DF8, 0x1F6FEB, 0xFF7B72, 0xA5D6FF, 0x79C0FF, 0xFFA657, 0xD2A8FF, 0x39C5CF]
+    [0x282C34, 0x21252B, 0x2C313A, 0x3E4451, 0xD7DAE0, 0x9DA5B4, 0x61AFEF, 0x98C379, 0xE5C07B, 0xE06C75, 0xD19A66, 0xC678DD, 0x2F6FBF, 0xC678DD, 0x98C379, 0xD19A66, 0xE5C07B, 0x61AFEF, 0x56B6C2]
+    [0x282A36, 0x21222C, 0x343746, 0x44475A, 0xF8F8F2, 0xA4AAC8, 0xBD93F9, 0x50FA7B, 0xF1FA8C, 0xFF6E6E, 0xFFB86C, 0xFF79C6, 0x7C5CC4, 0xFF79C6, 0xF1FA8C, 0xBD93F9, 0x8BE9FD, 0x50FA7B, 0x8BE9FD]
+    [0x2E3440, 0x292E39, 0x3B4252, 0x4C566A, 0xECEFF4, 0xA9B3C6, 0x88C0D0, 0xA3BE8C, 0xEBCB8B, 0xE07A84, 0xD99178, 0xB48EAD, 0x4C6E9E, 0x81A1C1, 0xA3BE8C, 0xB48EAD, 0x8FBCBB, 0x88C0D0, 0x8FBCBB]
+    [0x1A1B26, 0x16161E, 0x24283B, 0x3B4261, 0xC8D3F5, 0x8C95BF, 0x7AA2F7, 0x9ECE6A, 0xE0AF68, 0xF7768E, 0xFF9E64, 0xBB9AF7, 0x3D64C4, 0xBB9AF7, 0x9ECE6A, 0xFF9E64, 0x2AC3DE, 0x7AA2F7, 0x7DCFFF]
+    [0x1E1E2E, 0x181825, 0x313244, 0x45475A, 0xCDD6F4, 0xA6ADC8, 0x89B4FA, 0xA6E3A1, 0xF9E2AF, 0xF38BA8, 0xFAB387, 0xCBA6F7, 0x3F68C8, 0xCBA6F7, 0xA6E3A1, 0xFAB387, 0xF9E2AF, 0x89B4FA, 0x94E2D5]
+    [0x282828, 0x1D2021, 0x3C3836, 0x504945, 0xEBDBB2, 0xB8A994, 0x83A598, 0xB8BB26, 0xFABD2F, 0xFB4934, 0xFE8019, 0xD3869B, 0x3F7378, 0xFB4934, 0xB8BB26, 0xD3869B, 0xFABD2F, 0x8EC07C, 0x8EC07C]
+    [0x002B36, 0x00212B, 0x073642, 0x1F4B57, 0xEEE8D5, 0x93A1A1, 0x3A9FE0, 0x9AAE0A, 0xC79A13, 0xF0605C, 0xE0703A, 0x8C8FDB, 0x1E6FA8, 0x9AAE0A, 0x2AA198, 0xE060A0, 0xC79A13, 0x3A9FE0, 0x2AA198]
+]
+
+pub const GITHUB_LIGHT: u64 = 0
+pub const GITHUB_DARK: u64 = 6
+
+pub fn Skin.light(s: Skin) -> bool { SKINS[s.n].2 }
+
+pub fn skin_named(key: str) -> Option<Skin> {
+    for i in 0..SKINS.len() { if SKINS[i].0 == key { return .Some(Skin { n: i }) } }
+    .None
+}
+
+/// The chosen light or dark theme; GitHub's when the settings name one that isn't there.
+pub fn Settings.skin(s: Settings, light: bool) -> Skin {
+    if skin_named(if light { s.light_theme } else { s.dark_theme }) is .Some(k) { if k.light() == light { return k } }
+    Skin { n: if light { GITHUB_LIGHT } else { GITHUB_DARK } }
+}
+
+/// What the window is drawn in now.
+pub fn App.skin(a: App) -> Skin { a.set.skin(a.light) }
+
+/// The terminal keeps to dark or light on its own, unless it follows the app.
+pub fn App.term_skin(a: App) -> Skin { a.set.skin(a.set.term_colors == "light" || (a.set.term_colors == "app" && a.light)) }
+
+/// "system", "light", "dark", or a theme. A theme shows at once, unless the window follows macOS and it is for the other half of the day.
+pub fn App.choose_theme(mut a: App, name: str) {
+    a.set_dirty = true
+    let .Some(k) = skin_named(name) else { a.set.theme = name.clone(); return }
+    a.set.take_skin(k)
+    if a.set.theme != "light" && a.set.theme != "dark" { if a.light != k.light() { a.say("${SKINS[k.n].1} shows when macOS is ${if k.light() { "light" } else { "dark" }}") } }
+    else { a.set.theme = if k.light() { "light" } else { "dark" } }
+}
+
+pub fn Settings.take_skin(mut s: Settings, k: Skin) { if k.light() { s.light_theme = SKINS[k.n].0.clone() } else { s.dark_theme = SKINS[k.n].0.clone() } }
+
+/// Which of a theme's colors a GitHub Dark value stands for.
+priv fn role_of(hex: u32) -> u64 {
+    match hex {
+        0x0D1117 => 0, 0x010409 => 1, 0x161B22 | 0x2A313C => 2, 0x3D444D => 3, 0xE6EDF3 => 4, 0x9198A1 | 0xFFFFFE => 5, 0x4493F8 | 0x388BFD => 6
+        0x3FB950 | 0x238636 | 0x2EA043 => 7, 0xD29922 => 8, 0xF85149 => 9, 0xDB6D28 => 10, 0xAB7DF8 => 11
+        0xFF7B72 => 13, 0xA5D6FF => 14, 0x79C0FF => 15, 0xFFA657 => 16, 0xD2A8FF => 17
+        _ => 99
+    }
+}
+
+pub fn Skin.color(s: Skin, hex: u32) -> u32 {
+    if s.n == GITHUB_DARK { return hex }
+    if s.n == GITHUB_LIGHT { return light_of(hex) }
+    let r = role_of(hex)
+    if r == 99 { hex } else { SKIN_COLORS[s.n][r] }
+}
+
+/// How strongly a changed line is tinted. The other dark themes have a lighter background than GitHub's, and there
+/// the same tint would drown comments and strings.
+pub fn Skin.tint(s: Skin, a: f32) -> f32 { if s.light() || s.n == GITHUB_DARK { a } else { a * 0.45 } }
+
+/// Filled buttons and picked rows, under white text.
+pub fn solid(s: Skin) -> ui.Color { ui.Color.from_rgb(SKIN_COLORS[s.n][12], 1.0) }
+pub fn solid_hover(s: Skin) -> ui.Color { ui.Color.from_rgb(SKIN_COLORS[s.n][12], 0.86) }

@@ -134,7 +134,7 @@ pub fn App.update(mut a: App, move msg: Msg) {
         }
         .CommitText(t) => a.set_message(t)
         // The menu bar gets ⌘⏎ before any list does, so what it means there is decided here.
-        .Commit => match a.overlay { .Folders => a.pick_folder(a.pick, true), .Files | .Branches => (), _ => a.commit_now(true) }
+        .Commit => match a.overlay { .Folders => a.pick_folder(a.pick, true), .Files | .Branches | .Authors => (), _ => a.commit_now(true) }
         .CommitNoHooks => a.commit_now(false)
         .Sizing(which) => { if a.sizing.is_some() && which is .None { a.set_dirty = true }; a.sizing = which }
         .Edge(which) => a.edge = which
@@ -177,16 +177,17 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .Open(o) => {
             a.overlay = o
             a.query = ""
-            a.focus = if o == .Files || o == .Branches || o == .Folders { .Query } else { a.focus }
+            a.focus = if o == .Files || o == .Branches || o == .Folders || o == .Authors { .Query } else { a.focus }
             a.search()
             if o == .Files { a.send(.Index { repos: a.repos.clone() }) }
             if o == .Folders { a.send(.FindGone { paths: a.set.folders.clone() }) }
+            if o == .Authors { a.ask_authors(); a.focus = .Query; a.focused = .None }
             if o == .Branches { a.branches.clear(); a.branches_loading = true; a.send(.Branches { path: a.repo_path() }) }
         }
         .Dismiss => { if a.overlay != .None { a.focus = if a.tabs.active.is_empty() { .None } else { .Editor } }; a.overlay = .None; a.asking = .None }
         .Query(t) => { a.query = move t; a.search() }
         .MovePick(down) => {
-            let n = match a.overlay { .Files => a.picks().len(), .Folders => a.folder_rows().len(), _ => a.branch_rows().len() }
+            let n = match a.overlay { .Files => a.picks().len(), .Folders => a.folder_rows().len(), .Authors => a.author_rows().len(), _ => a.branch_rows().len() }
             if down { if a.pick + 1 < n { a.pick += 1 } } else if a.pick > 0 { a.pick -= 1 }
         }
         .Accept => if a.overlay == .Prompt { a.answer_prompt() } else { a.accept(a.pick) }
@@ -223,7 +224,8 @@ pub fn App.update(mut a: App, move msg: Msg) {
         .ExternalPath(path) => a.send(.OpenExternal { repo: a.repo_path(), path: move path, line: 1, editor: a.editor_name() })
         .RevealPath(path) => a.send(.Reveal { path: move path })
         .HistoryOf(path) => a.show_history(path)
-        .SetTheme(t) => { a.set.theme = move t; a.set_dirty = true }
+        .HistoryBy(name) => a.show_author(name)
+        .SetTheme(t) => a.choose_theme(t)
         .SetSort(t) => { a.set.sort = move t; a.set_dirty = true; a.repo_scroll = 0.0 }
         .SetTermColors(t) => { a.set.term_colors = move t; a.set_dirty = true }
         .OpenWith(t) => { let was = std.mem.replace(mut a.set.editor, move t); a.update(.OpenExternal); a.set.editor = move was }

@@ -47,7 +47,7 @@ test "menus: every shortcut is used once and can be read" {
 test "menus: items do what they say, and checkmarks follow" {
     let a = with_tabs()
     assert choose(mut a, a.menu_items(), "Light") && a.set.theme == "light"
-    for m in a.menu_items() { if m.place == "View/Theme" { assert m.on == (m.title == "Light") } }
+    for m in a.menu_items() { if m.place == "View/Theme" { assert m.on == (m.title == "Light" || m.title == "GitHub Light" || m.title == "GitHub Dark") } }
     assert choose(mut a, a.menu_items(), "Vim Mode") && a.set.vim
     assert choose(mut a, a.menu_items(), "Hide Repo Sidebar") && !a.set.sidebar
     assert choose(mut a, a.menu_items(), "Show Repo Sidebar") && a.set.sidebar

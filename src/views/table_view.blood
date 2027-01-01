@@ -13,7 +13,7 @@ priv fn short(t: str, most: u64) -> str {
     text_of(out)
 }
 
-pub fn table_view(a: App, i: u64, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+pub fn table_view(a: App, i: u64, l: Skin, mut v: ui.View<Msg>, w: f32, view: f32) {
     let t = a.table
     if t.path != a.edits[i].path { v.col("editor", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => waiting(l, mut v, "", w) }; return }
     if t.starts.is_empty() { blank(l, mut v, "tablecells", "Empty file", "", w, view); return }
@@ -100,7 +100,7 @@ pub fn table_view(a: App, i: u64, l: bool, mut v: ui.View<Msg>, w: f32, view: f3
     } }
 }
 
-priv fn paint_table_cell(t: Table, l: bool, mut v: ui.View<Msg>, text: str, col: u64, x: f32, y: f32, cw: f32, color: u32, face: u8) {
+priv fn paint_table_cell(t: Table, l: Skin, mut v: ui.View<Msg>, text: str, col: u64, x: f32, y: f32, cw: f32, color: u32, face: u8) {
     let w = t.col_w(col, cw)
     let font = if t.number[col] { ui.Font.aligned(12.0, face, .Right) } else { ui.Font.sized(12.0, face) }
     let _ = v.paint_text(short(text, t.wide[col]), ui.PaintText { at: ui.Rect.new(x + 10.0, y + 4.0, w - 20.0, CELL_H), color: rgb(l, color), font })

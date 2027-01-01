@@ -3,7 +3,7 @@ namespace sightline
 
 pub const PICK_ROW: f32 = 26.0
 
-pub fn picker(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+pub fn picker(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, h: f32) {
     let files = a.overlay == .Files
     let dim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.30)) })
     v.col("shade", ui.Box { w: fixed(w), h: fixed(h), style: dim, align: .Center, pad: ui.Insets { left: 0.0, top: 60.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -11,7 +11,7 @@ pub fn picker(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
         // A press on the card itself must not reach the backdrop, which closes it.
         v.col("card", ui.Box { w: fixed(if files { 680.0 } else if a.overlay == .Folders { 560.0 } else { 420.0 }), h: .Hug, gap: 6.0, pad: ui.Insets.all(10.0), style: card }) { mut v =>
             let repo = match a.repo { .Some(r) => a.repos[r].name(), .None => "This Repo" }
-            let hint = if a.overlay == .Folders { "Open a recent folder" } else if !files { "Filter branches" } else if a.pick_here && a.repo.is_some() { "Search files by name in $repo" } else { "Search files by name across all repos" }
+            let hint = if a.overlay == .Folders { "Open a recent folder" } else if a.overlay == .Authors { "Filter authors" } else if !files { "Filter branches" } else if a.pick_here && a.repo.is_some() { "Search files by name in $repo" } else { "Search files by name across all repos" }
             v.field("query", hint, a.query, ui.FieldSpec { h: fixed(32.0), style: field_style(l, mut v, a.query, 13.0) }) { move t => Msg.Query(move t) }
             // `shortcuts` lie under the shade, which keeps keys from them: esc has to be said again in here.
             v.key(.Escape, ui.Mods {}, .Dismiss)
@@ -19,15 +19,15 @@ pub fn picker(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
             v.on_key(.Up, ui.Mods {}, .MovePick(false))
             v.on_key(.Enter, ui.Mods {}, .Accept)
             if files { v.on_key(.Tab, ui.Mods {}, .PickScope); file_picks(a, l, mut v, repo, h) }
-            else if a.overlay == .Folders { v.on_key(.Enter, ui.Mods { cmd: true }, .Beside(a.pick)); folder_picks(a, l, mut v, h) } else { branch_picks(a, l, mut v, h) }
+            else if a.overlay == .Folders { v.on_key(.Enter, ui.Mods { cmd: true }, .Beside(a.pick)); folder_picks(a, l, mut v, h) } else if a.overlay == .Authors { author_picks(a, l, mut v, h) } else { branch_picks(a, l, mut v, h) }
         }
         v.on_input { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
     }
     v.on_input { move ev => if ev.kind is .Down { .. } { .Send(.Dismiss) } else { .Pass } }
 }
 
-priv fn scope_pill(a: App, l: bool, mut v: ui.View<Msg>, key: str, name: str, label: str, on: bool, help: str, move msg: Msg) {
-    let blue = ui.Color.from_rgb(if l { 0x0969DA } else { 0x1F6FEB }, 1.0)
+priv fn scope_pill(a: App, l: Skin, mut v: ui.View<Msg>, key: str, name: str, label: str, on: bool, help: str, move msg: Msg) {
+    let blue = solid(l)
     let ink = if on { ui.Color.from_rgb(0xFFFFFF, 1.0) } else { rgb(l, MUTED) }
     v.row(key, ui.Box { w: .Hug, h: fixed(24.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 12.0, bg: .Some(if on { blue } else { rgba(l, MUTED, 0.08) }), hover_bg: .Some(if on { blue } else { rgba(l, MUTED, 0.18) }) }) }) { mut v =>
         v.system_symbol("i", name, 15.0, 11.5, 1, .Color { color: ink })
@@ -37,7 +37,7 @@ priv fn scope_pill(a: App, l: bool, mut v: ui.View<Msg>, key: str, name: str, la
     tip_on(a, mut v, help)
 }
 
-priv fn file_picks(a: App, l: bool, mut v: ui.View<Msg>, repo: str, h: f32) {
+priv fn file_picks(a: App, l: Skin, mut v: ui.View<Msg>, repo: str, h: f32) {
     let here = a.pick_here && a.repo.is_some()
     v.row("scope", ui.Box { h: fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
         scope_pill(a, l, mut v, "one", "folder", repo, here, "Search only the selected repo (Tab to switch)", .PickThis(true))
@@ -76,8 +76,8 @@ priv fn file_picks(a: App, l: bool, mut v: ui.View<Msg>, repo: str, h: f32) {
 }
 
 @inline
-pub fn pick_row(l: bool, mut v: ui.View<Msg>, i: u64, on: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
-    let blue = ui.Color.from_rgb(if l { 0x0969DA } else { 0x1F6FEB }, 1.0)
+pub fn pick_row(l: Skin, mut v: ui.View<Msg>, i: u64, on: bool, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let blue = solid(l)
     v.row_ix(i, ui.Box { w: .Fill, h: fixed(PICK_ROW), gap: 7.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(if on { blue } else { rgba(l, MUTED, 0.0) }), hover_bg: .Some(if on { blue } else { rgba(l, MUTED, 0.15) }), clip_children: true }) }, body)
     v.on_click(move msg)
 }
@@ -86,7 +86,7 @@ pub fn pick_row(l: bool, mut v: ui.View<Msg>, i: u64, on: bool, move msg: Msg, b
 @derive(Copy)
 priv enum BranchRow { Head(bool), Item(u64) }
 
-priv fn branch_picks(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+priv fn branch_picks(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
     if a.doing == .Switch { waiting(l, mut v, "Switching…", 400.0); return }
     if a.branches_loading { waiting(l, mut v, "", 400.0); return }
     let order = a.branch_rows()
@@ -118,7 +118,40 @@ priv fn branch_picks(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
     v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => .Send(.ScrollBranches { dy }), _ => .Pass } }
 }
 
-priv fn branch_row(a: App, l: bool, mut v: ui.View<Msg>, ix: u64, i: u64, k: u64) {
+/// Everyone, then each author with how many commits they have.
+priv fn author_picks(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
+    if a.authors_loading { waiting(l, mut v, "", 400.0); return }
+    let rows = a.author_rows()
+    if rows.is_empty() { note(l, mut v, "No matching authors", 400.0); return }
+    let total = rows.len().to_f32() * PICK_ROW
+    let view = std.f32.min(std.f32.min(total, 390.0), std.f32.max(h - 180.0, 100.0))
+    let scroll = clamp_scroll(in_view(0.0, a.pick.to_f32() * PICK_ROW, PICK_ROW, view) + a.branch_scroll, total, view)
+    let first = (scroll / PICK_ROW).to_u64()
+    let end = std.num.min(rows.len(), first + (view / PICK_ROW).to_u64() + 2)
+    v.col("list", ui.Box { w: .Fill, h: fixed(view), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.list("rows", ui.Box { w: .Fill, h: fixed(view) }, ui.ListAt { first, end, anchor: first, top: first.to_f32() * PICK_ROW - scroll, sticky: .None, count: rows.len() }) { mut v =>
+            for k in first..end {
+                pick_row(l, mut v, k, k == a.pick, .AcceptAt(k)) { mut v =>
+                    let white = ui.Color.from_rgb(0xFFFFFF, 1.0)
+                    let ink = if k == a.pick { white } else { rgb(l, TEXT) }
+                    let soft = if k == a.pick { white } else { rgb(l, MUTED) }
+                    let small = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(soft) })
+                    let name = match rows[k] { .Some(i) => a.authors[i].name.clone(), .None => "" }
+                    v.system_symbol("i", if name == a.history_by { "checkmark" } else if name.is_empty() { "person.2" } else { "person" }, 18.0, 12.0, 1, .Color { color: soft })
+                    let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+                    let shown = cut(mut v, if name.is_empty() { "Everyone" } else { name }, font, 250.0, true)
+                    v.text("n", shown, v.style(ui.Style { font, color: .Some(ink) }))
+                    if rows[k] is .Some(i) { if a.authors[i].mine { v.text("you", "you", small) } }
+                    v.spacer("gap", .Fill, fixed(1.0))
+                    if rows[k] is .Some(i) { let n = a.authors[i].commits; v.text("c", if n == 1 { "1 commit" } else { "$n commits" }, small) }
+                }
+            }
+        }
+    }
+    v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => .Send(.ScrollBranches { dy }), _ => .Pass } }
+}
+
+priv fn branch_row(a: App, l: Skin, mut v: ui.View<Msg>, ix: u64, i: u64, k: u64) {
     let b = a.branches[ix]
     v.row_ix(k, ui.Box { w: .Fill, h: fixed(PICK_ROW), gap: 7.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(rgba(l, ACCENT, if i == a.pick && !b.current { 0.28 } else { 0.0 })), hover_bg: .Some(rgba(l, MUTED, 0.15)), clip_children: true }) }) { mut v =>
         symbol(l, mut v, "i", if b.current { "checkmark" } else if b.remote { "cloud" } else { "arrow.triangle.branch" }, 17.0, 12.0, if b.current { ADDED } else { MUTED })

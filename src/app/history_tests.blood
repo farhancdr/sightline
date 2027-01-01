@@ -50,3 +50,54 @@ test "history: another repo's answer is ignored" {
     a.receive(.Log { repo: 7, skip: 0, of: "", commits: [], unpushed: [] })
     assert a.commits.len() == 2
 }
+
+priv fn some_authors() -> Vec<Author> { [Author { name: "Me", commits: 2, mine: true }, Author { name: "Ann Lee", commits: 9 }, Author { name: "Bo", commits: 1 }] }
+
+test "history: choosing an author asks for that author's commits" {
+    let a = logged()
+    a.update(.Open(.Authors))
+    assert a.authors_loading && a.outbox.find_index({ j => j is .Authors { .. } }) is .Some(_)
+    a.receive(.Authors { repo: 0, of: "", authors: some_authors() })
+    a.update(.Query("ann"))
+    a.outbox.clear()
+    a.update(.Accept)
+    assert a.history_by == "Ann Lee" && a.overlay == .None && a.commits.is_empty() && a.log_loading
+    assert a.outbox.find_index({ j => match j { .Log { by, .. } => by == "Ann Lee", _ => false } }) is .Some(_)
+}
+
+test "history: a late answer for everyone doesn't fill an author's list" {
+    let a = logged()
+    a.update(.HistoryBy("Ann Lee"))
+    a.receive(.Log { repo: 0, skip: 0, of: "", commits: [made("aaaa", "First")], unpushed: [] })
+    assert a.commits.is_empty()
+    a.receive(.Log { repo: 0, skip: 0, of: "", by: "Ann Lee", commits: [made("bbbb", "Second")], unpushed: [] })
+    assert a.commits.len() == 1 && a.commit == .Some(0)
+}
+
+test "history: the author list starts at the chosen one, and everyone is first" {
+    let a = logged()
+    a.update(.HistoryBy("Bo"))
+    a.update(.Open(.Authors))
+    a.receive(.Authors { repo: 0, of: "", authors: some_authors() })
+    assert a.pick == 3
+    a.update(.AcceptAt(0))
+    assert a.history_by.is_empty()
+}
+
+test "history: following a file or opening another repo shows everyone again" {
+    let a = logged()
+    a.update(.HistoryBy("Bo"))
+    a.update(.HistoryOf("src/b.ts"))
+    assert a.history_by.is_empty()
+    a.update(.HistoryBy("Bo"))
+    a.receive(.Repos([Repo { path: "/w/api", rel: "api" }, Repo { path: "/w/web", rel: "web" }]))
+    a.update(.SelectRepo(1))
+    assert a.history_by.is_empty() && a.authors.is_empty()
+}
+
+test "history: the authors of a followed file are asked for that file" {
+    let a = logged()
+    a.update(.HistoryOf("src/b.ts"))
+    a.update(.Open(.Authors))
+    assert a.outbox.find_index({ j => match j { .Authors { of, .. } => of == "src/b.ts", _ => false } }) is .Some(_)
+}

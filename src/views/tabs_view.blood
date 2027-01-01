@@ -26,7 +26,7 @@ priv fn tab_labels(a: App, mut v: ui.View<Msg>) -> Vec<(f32, str)> {
     out
 }
 
-pub fn tab_bar(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+pub fn tab_bar(a: App, l: Skin, mut v: ui.View<Msg>, w: f32) {
     let labels = tab_labels(a, mut v)
     let total: f32 = 0.0
     let from: f32 = 0.0
@@ -56,7 +56,7 @@ pub fn tab_bar(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
 }
 
 /// `gone`: points of its left side that are scrolled out of view.
-priv fn tab(a: App, l: bool, mut v: ui.View<Msg>, i: u64, wide: f32, gone: f32, more: str) {
+priv fn tab(a: App, l: Skin, mut v: ui.View<Msg>, i: u64, wide: f32, gone: f32, more: str) {
     let path = a.tabs.paths[i]
     let on = path == a.tabs.active
     let here = a.hover == .Tab(i)

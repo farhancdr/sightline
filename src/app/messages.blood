@@ -135,6 +135,8 @@ pub enum Msg {
     ExternalPath(str)
     RevealPath(str)
     HistoryOf(str)
+    /// Only this author's commits; "" for everyone's.
+    HistoryBy(str)
     SetTheme(str)
     SetSort(str)
     SetTermColors(str)
@@ -165,7 +167,8 @@ pub enum Job {
     /// Which of these folders are gone?
     FindGone { paths: Vec<str> }
     OpenUrl { url: str }
-    Log { repo: u64, path: str, skip: u64, of: str }
+    Log { repo: u64, path: str, skip: u64, of: str, by: str }
+    Authors { repo: u64, path: str, of: str }
     CommitFiles { path: str, commit: Commit }
     OneCommit { repo: u64, path: str, sha: str }
     /// Reads a picture. `from` is where it is: a path, an address, `diagram:<ticket>`, `svg:<path>` or `pdf:<page>:<width>:<path>`.
@@ -203,7 +206,8 @@ pub enum Done {
     Gone(Vec<str>)
     Ran(str)
     Doc { ticket: u64, doc: DiffDoc, colors: Colors }
-    Log { repo: u64, skip: u64, of: str, commits: Vec<Commit>, unpushed: Vec<str> }
+    Authors { repo: u64, of: str, authors: Vec<Author> }
+    Log { repo: u64, skip: u64, of: str, by: str = "", commits: Vec<Commit>, unpushed: Vec<str> }
     Files { sha: str, files: Vec<CommitFile>, body: str }
     OneCommit { repo: u64, found: Vec<Commit> }
     Picture(Pixels)

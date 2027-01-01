@@ -5,6 +5,9 @@ pub fn App.search(mut a: App) {
     a.pick = 0
     a.branch_scroll = 0.0
     a.hits = if a.overlay == .Files { a.index.search(a.query, if a.pick_here { a.repo } else { .None }, 60) } else { [] }
+    if a.overlay == .Authors && a.query.trim().is_empty() && !a.history_by.is_empty() {
+        a.pick = a.author_rows().find_index({ r => match r { .Some(i) => a.authors[i].name == a.history_by, .None => false } }) ?? 0
+    }
     if a.overlay == .Branches {
         // Return switches to the first match that isn't already checked out.
         let rows = a.branch_rows()
@@ -24,6 +27,15 @@ pub fn App.branch_rows(a: App) -> Vec<u64> {
 
 pub fn App.accept(mut a: App, at: u64) {
     if a.overlay == .Folders { a.pick_folder(at, false) }
+    else if a.overlay == .Authors {
+        let rows = a.author_rows()
+        if at >= rows.len() { return }
+        let name = match rows[at] { .Some(i) => a.authors[i].name.clone(), .None => "" }
+        a.overlay = .None
+        a.focus = .List
+        a.focused = .None
+        a.show_author(name)
+    }
     else if a.overlay == .Files {
         let list = a.picks()
         if at >= list.len() { return }

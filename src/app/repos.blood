@@ -58,6 +58,8 @@ pub fn App.select_repo(mut a: App, repo: u64) {
     a.file_scroll = 0.0
     a.history_scroll = 0.0
     a.history_of = ""
+    a.history_by = ""
+    a.authors.clear()
     a.commits.clear()
     a.drop_commit()
     a.branches.clear()

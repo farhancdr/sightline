@@ -55,7 +55,7 @@ priv fn text_at(g: MdPage, mut v: ui.View<Msg>, x: f32, y: f32) -> (u64, u64) {
     (i, k)
 }
 
-pub fn md_view(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+pub fn md_view(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, view: f32) {
     let g = a.page
     let scroll = clamp_scroll(g.scroll, g.h, view)
     let any = g.from != g.to && !g.runs.is_empty()

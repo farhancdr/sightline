@@ -1,7 +1,7 @@
 /// The right side: what fills it, the welcome page and the open commit.
 namespace sightline
 
-pub fn detail(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+pub fn detail(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, h: f32) {
     v.col("detail", ui.Box { w: fixed(w), h: .Fill }) { mut v =>
         let front = a.front()
         let top: f32 = 0.0
@@ -35,24 +35,24 @@ pub fn detail(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
     }
 }
 
-pub fn blank(l: bool, mut v: ui.View<Msg>, name: str, title: str, more: str, w: f32, h: f32) {
+pub fn blank(l: Skin, mut v: ui.View<Msg>, name: str, title: str, more: str, w: f32, h: f32) {
     v.col("empty", ui.Box { w: fixed(w), h: fixed(h), justify: .Center }) { mut v => nothing(l, mut v, name, title, more, w) }
 }
 
-priv fn welcome(a: App, l: bool, mut v: ui.View<Msg>, w: f32, h: f32) {
+priv fn welcome(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, h: f32) {
     v.col("welcome", ui.Box { w: fixed(w), h: fixed(h), gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         welcome_art(l, mut v)
         v.text("t", "Open a root folder", text_style(l, mut v, 18.0, ui.FACE_SEMIBOLD, TEXT))
         v.text("d", "Sightline scans it for nested git repos.", text_style(l, mut v, 13.0, ui.FACE_REGULAR, MUTED))
         let white = ui.Color.from_rgb(0xFFFFFF, 1.0)
-        let st = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.from_rgb(if l { 0x0969DA } else { 0x1F6FEB }, 1.0)), hover_bg: .Some(ui.Color.from_rgb(if l { 0x0860CA } else { 0x388BFD }, 1.0)) })
+        let st = v.style(ui.Style { radius: 7.0, bg: .Some(solid(l)), hover_bg: .Some(solid_hover(l)) })
         v.row("open", ui.Box { w: .Hug, h: fixed(32.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: st }) { mut v => v.text("x", "Choose Folder…", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(white) })) }
         v.on_click(.ChooseRoot)
     }
 }
 
 /// Two panes of a diff beside a small tree of repos, like the Swift app's illustration.
-priv fn welcome_art(l: bool, mut v: ui.View<Msg>) {
+priv fn welcome_art(l: Skin, mut v: ui.View<Msg>) {
     v.col("art", ui.Box { w: fixed(320.0), h: fixed(180.0) }) { mut v =>
         let _ = v.paint_rect(card(l, 20.0, 10.0, 280.0, 160.0, BORDER, 1.0, 12.0))
         let _ = v.paint_rect(card(l, 21.0, 11.0, 278.0, 158.0, SIDEBAR, 1.0, 11.0))
@@ -77,11 +77,11 @@ priv fn welcome_art(l: bool, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn card(l: bool, x: f32, y: f32, w: f32, h: f32, c: u32, alpha: f32, r: f32) -> ui.PaintRect { ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgba(l, c, alpha), radius: r } }
+priv fn card(l: Skin, x: f32, y: f32, w: f32, h: f32, c: u32, alpha: f32, r: f32) -> ui.PaintRect { ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgba(l, c, alpha), radius: r } }
 
 // MARK: Commit
 
-priv fn commit_pane(a: App, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+priv fn commit_pane(a: App, l: Skin, mut v: ui.View<Msg>, w: f32, view: f32) {
     let .Some(c) = a.open_commit else {
         if a.log_loading { v.col("empty", ui.Box { w: fixed(w), h: fixed(view) }) { mut v => waiting(l, mut v, "", w) } }
         else { blank(l, mut v, "clock.arrow.circlepath", "Select a commit", "", w, view) }

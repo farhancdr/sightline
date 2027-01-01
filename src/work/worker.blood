@@ -53,10 +53,11 @@ pub fn run_job(move job: Job, out: Out) needs { std.sys.Process, std.sys.Fs, std
         .OpenUrl { url } => answer(out, .Ran(run_tool("/usr/bin/open", [url])))
         .ChooseRoot => answer(out, .Root(choose_folder()))
         .FindGone { paths } => answer(out, .Gone([p.clone() for p in paths if !(std.sys.Fs.exists(p) ?? false)]))
-        .Log { repo, path, skip, of } => {
-            let commits = log_of(path, skip, LOG_PAGE, of) ?? []
+        .Authors { repo, path, of } => answer(out, .Authors { repo, of, authors: authors_of(path, of) })
+        .Log { repo, path, skip, of, by } => {
+            let commits = log_of(path, skip, LOG_PAGE, of, by) ?? []
             let unpushed: Vec<str> = if skip == 0 { unpushed_of(path) } else { [] }
-            answer(out, .Log { repo, skip, of, commits, unpushed })
+            answer(out, .Log { repo, skip, of, by, commits, unpushed })
         }
         .CommitFiles { path, commit } => {
             answer(out, match try commit_files(path, commit) {

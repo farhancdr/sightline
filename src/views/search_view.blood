@@ -5,7 +5,7 @@ pub fn App.search_top(a: App) -> f32 { 8.0 + 30.0 + 7.0 + 24.0 + 6.0 + 20.0 + 4.
 
 /// "Aa", "ab" or ".*" inside the search box.
 priv fn option(a: App, mut v: ui.View<Msg>, key: str, label: str, help: str, on: bool, move msg: Msg) {
-    let l = a.light
+    let l = a.skin()
     let st = v.style(ui.Style { radius: 4.0, bg: .Some(rgba(l, ACCENT, if on { 0.15 } else { 0.0 })), border_w: 1.0, border: .Some(rgba(l, ACCENT, if on { 0.6 } else { 0.0 })), hover_bg: .Some(rgba(l, if on { ACCENT } else { MUTED }, 0.22)) })
     v.row(key, ui.Box { w: fixed(22.0), h: fixed(18.0), align: .Center, justify: .Center, style: st }) { mut v =>
         if key == "word" { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(5.0, 14.5, 12.0, 1.0), fill: rgb(l, if on { ACCENT } else { MUTED }) }) }
@@ -16,7 +16,7 @@ priv fn option(a: App, mut v: ui.View<Msg>, key: str, label: str, help: str, on:
     tip_on(a, mut v, help)
 }
 
-priv fn filter_field(a: App, l: bool, mut v: ui.View<Msg>, key: str, title: str, hint: str, text: str, include: bool) {
+priv fn filter_field(a: App, l: Skin, mut v: ui.View<Msg>, key: str, title: str, hint: str, text: str, include: bool) {
     v.col("${key}b", ui.Box { gap: 2.0, h: fixed(42.0) }) { mut v =>
         v.text("t", title, text_style(l, mut v, 10.0, ui.FACE_REGULAR, MUTED))
         v.field(key, hint, text, ui.FieldSpec { h: fixed(26.0), style: field_style(l, mut v, text) }) { move t => if include { Msg.Search(.Include(move t)) } else { Msg.Search(.Exclude(move t)) } }
@@ -24,7 +24,7 @@ priv fn filter_field(a: App, l: bool, mut v: ui.View<Msg>, key: str, title: str,
     }
 }
 
-pub fn search_panel(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+pub fn search_panel(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
     let s = a.find
     let top = a.search_top()
     let repo = match a.repo { .Some(r) => a.repos[r].name(), .None => "this repo" }
@@ -74,7 +74,7 @@ pub fn search_panel(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
     search_hits(a, l, mut v, h - top)
 }
 
-priv fn search_hits(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
+priv fn search_hits(a: App, l: Skin, mut v: ui.View<Msg>, view: f32) {
     let s = a.find
     let rows = s.rows()
     let w = a.set.panel_w
@@ -110,7 +110,7 @@ priv fn search_hits(a: App, l: bool, mut v: ui.View<Msg>, view: f32) {
     }
 }
 
-priv fn hit_file(a: App, l: bool, mut v: ui.View<Msg>, m: FileMatches, w: f32) {
+priv fn hit_file(a: App, l: Skin, mut v: ui.View<Msg>, m: FileMatches, w: f32) {
     symbol(l, mut v, "fold", if m.folded { "chevron.right" } else { "chevron.down" }, 11.0, 8.5, MUTED)
     symbol(l, mut v, "type", file_icon(m.path), 16.0, 11.0, MUTED)
     let bold = ui.Font.sized(12.0, ui.FACE_MEDIUM)
@@ -127,7 +127,7 @@ priv fn hit_file(a: App, l: bool, mut v: ui.View<Msg>, m: FileMatches, w: f32) {
     badge(l, mut v, "c", "${m.hits.len()}", MUTED)
 }
 
-priv fn hit_line(l: bool, mut v: ui.View<Msg>, m: Match) {
+priv fn hit_line(l: Skin, mut v: ui.View<Msg>, m: Match) {
     v.row("no", ui.Box { w: fixed(38.0), h: fixed(16.0) }) { mut v => let _ = v.paint_text("${m.line}", ui.PaintText { at: ui.Rect.new(0.0, 0.5, 38.0, 15.0), color: rgb(l, MUTED), font: ui.Font.aligned(10.0, ui.FACE_MONO, .Right) }) }
     v.row("t", ui.Box { w: .Fill, h: fixed(17.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         let mono = ui.Font.sized(11.5, ui.FACE_MONO)

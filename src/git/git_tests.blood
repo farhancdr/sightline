@@ -172,3 +172,31 @@ test "history of one file, unpushed commits, and commits without hooks" {
         assert unpushed_of(dir) == [all[0].sha.clone()]
     }
 }
+
+test "history: one name with two addresses is one author, and you come first" {
+    let l = parse_authors(std.bytes.of_str("     5\tAnn Lee <ann@x.io>\n     3\tBo <bo@x.io>\n     2\tAnn Lee <ann@home.io>\n     1\tMe <me@x.io>\n"), "Me")
+    assert l.len() == 3 && l[0].name == "Me" && l[0].mine && l[1].name == "Ann Lee" && l[1].commits == 7
+}
+
+test "history: an author's name is taken literally" {
+    assert author_pattern("dependabot[bot]") == "^dependabot\\[bot] <" && author_pattern("J. Doe") == "^J\\. Doe <"
+}
+
+test "git: only one author's commits, and the authors of one file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        let _ = git(dir, ["init", "-q", "-b", "main"])?
+        assert authors_of(dir).is_empty()
+        for who in ["Ann Lee", "Joann Lee", "helper[bot]"] {
+            std.sys.Fs.write_atomic("${dir}/${who.len()}.ts", "one\n")?
+            let _ = git(dir, ["add", "-A"])?
+            let _ = git(dir, ["-c", "user.name=$who", "-c", "user.email=a@example.com", "commit", "-q", "-m", "by $who"])?
+        }
+        assert authors_of(dir).len() == 3 && authors_of(dir, "7.ts").len() == 1
+        let ann = log_of(dir, 0, 50, "", "Ann Lee")?
+        assert ann.len() == 1 && ann[0].author == "Ann Lee"
+        assert log_of(dir, 0, 50, "", "helper[bot]")?.len() == 1 && log_of(dir, 0, 50, "7.ts", "Joann Lee")?.is_empty()
+    }
+}

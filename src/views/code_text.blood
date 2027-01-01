@@ -15,7 +15,7 @@ pub fn push_tabs_expanded(t: [u8]) -> str {
     text_of(out.view_of())
 }
 
-pub fn paint_run(l: bool, mut v: ui.View<Msg>, t: [u8], x: f32, y: f32, right: f32, color: u32, cw: f32) {
+pub fn paint_run(l: Skin, mut v: ui.View<Msg>, t: [u8], x: f32, y: f32, right: f32, color: u32, cw: f32) {
     let most = std.f32.max((right - x) / cw + 1.0, 0.0).to_u64() * 4
     let n = std.num.min(t.len(), most)
     while n < t.len() && n > 0 && t[n] & 0xC0 == 0x80 { n -= 1 }
@@ -30,7 +30,7 @@ pub fn cell_word(t: str, col: u64) -> str {
 }
 
 /// One line of code in its syntax colors; only the columns that show are painted.
-pub fn paint_spans(l: bool, mut v: ui.View<Msg>, t: [u8], spans: [syntax.Span], start_x: f32, y: f32, right: f32, scroll_x: f32, room: f32, cw: f32) {
+pub fn paint_spans(l: Skin, mut v: ui.View<Msg>, t: [u8], spans: [syntax.Span], start_x: f32, y: f32, right: f32, scroll_x: f32, room: f32, cw: f32) {
     let col: u64 = 0
     let at: u64 = 0
     let first_col = (scroll_x / cw).to_u64()

@@ -1,7 +1,7 @@
 /// The repo list.
 namespace sightline
 
-pub fn sidebar(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
+pub fn sidebar(a: App, l: Skin, mut v: ui.View<Msg>, h: f32) {
     let bg = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
     v.col("side", ui.Box { w: fixed(a.set.side_w), h: .Fill, style: bg }) { mut v =>
         v.row("filter", ui.Box { h: fixed(REPO_TOP), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
@@ -44,7 +44,7 @@ pub fn sidebar(a: App, l: bool, mut v: ui.View<Msg>, h: f32) {
 
 /// A field with a magnifier in front, and ✕ to empty it.
 @inline
-pub fn search_field(a: App, l: bool, mut v: ui.View<Msg>, key: str, hint: str, text: str, clear: bool, move empty: Msg, send: |move str| -> Msg) {
+pub fn search_field(a: App, l: Skin, mut v: ui.View<Msg>, key: str, hint: str, text: str, clear: bool, move empty: Msg, send: |move str| -> Msg) {
     let st = v.style(ui.Style { bg: .Some(rgb(l, CANVAS)), border_w: 1.0, border: .Some(rgb(l, BORDER)), radius: 6.0, clip_children: true })
     v.row("${key}box", ui.Box { w: .Fill, h: fixed(28.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 5.0, top: 0.0, right: 3.0, bottom: 0.0 }, style: st }) { mut v =>
         symbol(l, mut v, "i", "magnifyingglass", 16.0, 11.0, MUTED)
@@ -55,14 +55,14 @@ pub fn search_field(a: App, l: bool, mut v: ui.View<Msg>, key: str, hint: str, t
     }
 }
 
-pub fn waiting(l: bool, mut v: ui.View<Msg>, text: str, w: f32) {
+pub fn waiting(l: Skin, mut v: ui.View<Msg>, text: str, w: f32) {
     v.col("waiting", ui.Box { w: fixed(w), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 36.0) }) { mut v =>
         ui.kit.spinner(mut v, "s", 18.0, rgb(l, MUTED))
         if !text.is_empty() { v.text("t", text, text_style(l, mut v, 12.0, ui.FACE_REGULAR, MUTED)) }
     }
 }
 
-pub fn repo_row(a: App, l: bool, mut v: ui.View<Msg>, r: u64, ix: u64) {
+pub fn repo_row(a: App, l: Skin, mut v: ui.View<Msg>, r: u64, ix: u64) {
     // Outside the folder order a repo's folder isn't in a heading, so its row says it.
     let full = a.set.sort != "folder" && !a.repos[r].rel.is_empty()
     let name = if full { a.repos[r].rel.clone() } else { a.repos[r].name() }

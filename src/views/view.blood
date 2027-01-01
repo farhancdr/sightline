@@ -2,7 +2,7 @@
 namespace sightline
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
-    let l = a.light
+    let l = a.skin()
     let w = v.width()
     let h = v.height()
     shortcuts(a, mut v)
@@ -13,7 +13,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             if a.set.panel { panel(a, l, mut v, h); grip(a, l, mut v, false, h) }
             detail(a, l, mut v, std.f32.max(w - (if a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }) - (if a.set.panel { a.set.panel_w + GRIP } else { 0.0 }), 200.0), h)
         }
-        if a.overlay == .Files || a.overlay == .Branches || a.overlay == .Folders { picker(a, l, mut v, w, h) }
+        if a.overlay == .Files || a.overlay == .Branches || a.overlay == .Folders || a.overlay == .Authors { picker(a, l, mut v, w, h) }
         if a.overlay == .Ask { question(a, l, mut v, w, h) }
         if a.overlay == .Picture { draw_zoom(a, l, mut v, w, h) }
         if a.overlay == .Prompt { prompt_box(a, l, mut v, w, h) }
@@ -37,7 +37,7 @@ pub fn shortcuts(a: App, mut v: ui.View<Msg>) {
 }
 
 /// The edge that resizes the column on its left, with a handle in the middle like the Swift app's.
-pub fn grip(a: App, l: bool, mut v: ui.View<Msg>, side: bool, h: f32) {
+pub fn grip(a: App, l: Skin, mut v: ui.View<Msg>, side: bool, h: f32) {
     let on = a.sizing == .Some(side) || (a.sizing is .None && a.edge == .Some(side))
     let st = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)) })
     v.col(if side { "grip-side" } else { "grip-panel" }, ui.Box { w: fixed(GRIP), h: .Fill, style: st }) { mut v =>

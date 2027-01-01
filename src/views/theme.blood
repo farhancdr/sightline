@@ -1,4 +1,4 @@
-/// Colors (GitHub Dark and Light), fixed sizes and text styles.
+/// Colors (written as GitHub Dark; `skins` has the other themes), fixed sizes and text styles.
 namespace sightline
 
 pub const SIDE_W: f32 = 250.0
@@ -24,8 +24,8 @@ pub const MODIFIED: u32 = 0xD29922
 pub const DELETED: u32 = 0xF85149
 pub const CONFLICT: u32 = 0xDB6D28
 pub const RENAMED: u32 = 0xAB7DF8
-pub fn rgb(l: bool, hex: u32) -> ui.Color { ui.Color.from_rgb(if l { light_of(hex) } else { hex }, 1.0) }
-pub fn rgba(l: bool, hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(if l { light_of(hex) } else { hex }, a) }
+pub fn rgb(l: Skin, hex: u32) -> ui.Color { ui.Color.from_rgb(l.color(hex), 1.0) }
+pub fn rgba(l: Skin, hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(l.color(hex), a) }
 
 /// Colors are written as their dark value; this is the light one (Primer pairs, `Palette.swift`).
 pub fn light_of(hex: u32) -> u32 {
@@ -34,7 +34,7 @@ pub fn light_of(hex: u32) -> u32 {
         0x4493F8 => 0x0969DA, 0x3FB950 => 0x1A7F37, 0xD29922 => 0x9A6700, 0xF85149 => 0xD1242F, 0xDB6D28 => 0xBC4C00
         0xAB7DF8 => 0x8250DF, 0x161B22 => 0xFFFFFF, 0x238636 => 0x1F883D, 0x2EA043 => 0x4AC26B, 0x388BFD => 0x54AEFF
         0xFF7B72 => 0xCF222E, 0xA5D6FF => 0x0A3069, 0x79C0FF => 0x0550AE, 0xFFA657 => 0x953800, 0xD2A8FF => 0x8250DF
-        0xFFFFFE => 0x818B98
+        0xFFFFFE => 0x818B98, 0x2A313C => 0xFFFFFF
         _ => hex
     }
 }
@@ -46,7 +46,7 @@ pub fn status_color(code: u8) -> u32 {
     else if code == 'R' || code == 'C' { RENAMED } else { MODIFIED }
 }
 
-pub fn text_style(l: bool, mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
+pub fn text_style(l: Skin, mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(rgb(l, color)) })
 }
 

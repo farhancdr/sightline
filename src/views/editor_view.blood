@@ -57,7 +57,7 @@ pub fn char_text(ch: u32) -> str {
     text_of(b)
 }
 
-pub fn editor(a: App, i: u64, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
+pub fn editor(a: App, i: u64, l: Skin, mut v: ui.View<Msg>, w: f32, view: f32) {
     let e = a.edits[i]
     let cw = v.measure_text("0000000000", ui.Font.sized(12.0, ui.FACE_MONO)) / 10.0
     let gutter = gutter_width(e.lines.len())
@@ -150,7 +150,7 @@ pub fn editor(a: App, i: u64, l: bool, mut v: ui.View<Msg>, w: f32, view: f32) {
 }
 
 /// Fills a range of text, line by line.
-priv fn mark(e: Edit, s: Sel, l: bool, mut v: ui.View<Msg>, first: u64, last: u64, x0: f32, y0: f32, cw: f32, color: u32, alpha: f32, right: f32) {
+priv fn mark(e: Edit, s: Sel, l: Skin, mut v: ui.View<Msg>, first: u64, last: u64, x0: f32, y0: f32, cw: f32, color: u32, alpha: f32, right: f32) {
     let a = e.line_of(s.lo())
     let b = e.line_of(s.hi())
     for n in std.num.max(a, first)..std.num.min(b + 1, last) {
@@ -164,7 +164,7 @@ priv fn mark(e: Edit, s: Sel, l: bool, mut v: ui.View<Msg>, first: u64, last: u6
     }
 }
 
-pub fn find_bar(a: App, l: bool, mut v: ui.View<Msg>, w: f32) {
+pub fn find_bar(a: App, l: Skin, mut v: ui.View<Msg>, w: f32) {
     let bar = v.style(ui.Style { bg: .Some(rgb(l, SIDEBAR)), clip_children: true })
     v.col("find", ui.Box { w: fixed(w), h: fixed(a.find_h()), style: bar }) { mut v =>
         v.row("a", ui.Box { h: fixed(FIND_H), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
