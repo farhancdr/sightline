@@ -1,5 +1,5 @@
-"""Draws docs/images/benchmark-{light,dark}.svg, the README's benchmark picture. The numbers are BENCHMARK.md's: change
-both together.   usage: python3 swift/bench/chart.py"""
+"""Draws benchmark-{light,dark}.svg next to this file, the picture in BENCHMARK.md. The numbers are in its tables too:
+change both together.   usage: python3 swift/bench/chart.py"""
 import os
 # label, detail, load ms (SwiftUI, Blood), MB after 15 s (SwiftUI, Blood)
 rows = [("Big project", "60 repos, 20,000 files, 1,500 changes", (1512, 644), (145, 107)),
@@ -42,4 +42,4 @@ for name, c in themes.items():
             text(round(x + w + 8), y + 15, show.format(v[j]), 14, "ink" if j else "soft", 600 if j else 400)
     text(40, 700, "Both scroll at 120 frames a second. CPU and GPU include the work macOS's window server does for the app.", 14, "soft")
     text(40, H - 26, "Apple M3 Pro, medians, 31 December 2026 and 1 January 2027. Memory includes the web processes that draw Mermaid.", 13, "soft")
-    open(os.path.join(os.path.dirname(__file__), f"../../docs/images/benchmark-{name}.svg"), "w").write("\n".join(o) + "\n</svg>\n")
+    open(os.path.join(os.path.dirname(__file__), f"benchmark-{name}.svg"), "w").write("\n".join(o) + "\n</svg>\n")

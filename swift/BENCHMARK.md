@@ -1,5 +1,7 @@
 # SwiftUI against Blood
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="bench/benchmark-dark.svg"><img alt="Load time, memory, search, CPU and GPU of both versions; the numbers are in the tables below" src="bench/benchmark-light.svg"></picture>
+
 The same app written twice: the SwiftUI version in this folder, and the [Blood](https://github.com/anomalyco/blood) 0.0.28
 version in [`src/`](../src). `make bench` in this folder first checks that both give the same results, then times them;
 `make bench-load` times both whole apps.

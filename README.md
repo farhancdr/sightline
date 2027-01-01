@@ -87,10 +87,7 @@ So Sightline does just those things, quickly.
 - Native, a download of a few MB, no Electron, no extensions, no language servers, no indexing of `node_modules`.
 - GitHub Light/Dark themed (System, Light or Dark).
 
-## Built with Blood
-
-Sightline is written in [Blood](https://github.com/anomalyco/blood), a new programming language for native apps. Blood is
-early pre-alpha; Sightline 1.0.0 is planned for when Blood reaches 1.0.0.
+## Screenshots
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.png"><img alt="A side-by-side diff" src="docs/images/diff-light.png"></picture>
 
@@ -98,14 +95,6 @@ early pre-alpha; Sightline 1.0.0 is planned for when Blood reaches 1.0.0.
 |---|---|
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-dark.png"><img alt="Editor with file tree and line blame" src="docs/images/editor-light.png"></picture><br>**Editor**: syntax colors, line blame, Vim mode, several cursors | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/terminal-dark.png"><img alt="Inline diff above a terminal" src="docs/images/terminal-light.png"></picture><br>**Terminal** per repo, under an inline diff |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.png"><img alt="Search results next to the editor" src="docs/images/search-light.png"></picture><br>**Search** in files, in one repo or all of them | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/markdown-dark.png"><img alt="Markdown preview with task checkboxes" src="docs/images/markdown-light.png"></picture><br>**Markdown preview** with clickable tasks |
-
-### How fast it is
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.svg"><img alt="Time to load, Blood against SwiftUI: big project 0.64 s against 1.51 s, real workspace 0.53 against 1.27, document with 24 Mermaid diagrams 2.77 against 2.56, with 2 diagrams 1.10 against 1.83. Scrolling a diff: 120 frames a second in both, CPU 45% against 63%, GPU 36% against 29%" src="docs/images/benchmark-light.svg"></picture>
-
-Sightline's first version was in SwiftUI, so the same app exists twice. Blood loads projects faster and uses less CPU while
-scrolling, but more GPU. With many Mermaid diagrams, and when searching in files, the two are about equal: Mermaid and
-`git grep` do most of the work there. [All the numbers and how they were measured](swift/BENCHMARK.md).
 
 ## Install
 
