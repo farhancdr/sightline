@@ -67,7 +67,9 @@ priv fn tend(mut w: Win, mut r: ui.app.Runner<u64, WinMsg>, mut live: Vec<Live>,
         r.wake_now()
     }
     tend_pictures(mut w.app, mut r)
-    if run_terminals(mut w.app, mut live, program) { r.wake_now() }
+    // The next frame was prepared before this read the shell's output: without a new one, the last letter typed stays
+    // hidden until something else happens.
+    if run_terminals(mut w.app, mut live, program) { r.invalidate(id); r.wake_now() }
 }
 
 /// Starts diagrams, uploads decoded pictures, lets go of old ones and lays the Markdown page out again.

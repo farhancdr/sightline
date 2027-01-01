@@ -63,7 +63,10 @@ pub fn in_view(scroll: f32, y: f32, h: f32, view: f32) -> f32 {
     if y < scroll { y } else if y + h > scroll + view { y + h - view } else { scroll }
 }
 
-pub fn App.term_h(a: App) -> f32 { if a.set.terminal && a.repo.is_some() { std.f32.min(a.term_height, a.win_h - 200.0) } else { 0.0 } }
+pub fn App.term_h(a: App) -> f32 { if a.set.terminal && a.repo.is_some() { a.term_full_h() } else { 0.0 } }
+
+/// Its height once shown.
+pub fn App.term_full_h(a: App) -> f32 { std.f32.min(a.term_height, a.win_h - 200.0) }
 
 pub fn App.detail_w(a: App) -> f32 {
     std.f32.max(a.win_w - (if a.set.sidebar { a.set.side_w + GRIP } else { 0.0 }) - (if a.set.panel { a.set.panel_w + GRIP } else { 0.0 }), 200.0)

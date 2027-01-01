@@ -50,6 +50,9 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
 - Several windows, one process: `Desk` holds a `Win` (with its `App`) each. Messages, jobs and answers carry the window's number
   (`WinMsg`, `Task`, `Reply`; 0 is all of them). `.Quit` and `.NewWindow` are done by `Desk`, the rest by the window's `App`.
   Theme, vim, blame, editor and review marks are shared (`Settings.adopt`); folder, panels and widths are each window's own.
+- The library prepares the next frame while it handles a message, so what `tend` changes after that (terminal output) needs
+  `r.invalidate(id)`; `wake_now` alone left the last typed letter hidden until the next event. The open repo's shell starts before its
+  terminal is shown (`start_early`, one unused shell at most; not with `--shot`/`--ready`).
 - A `priv fn Type.method` is private to its *file* (a plain `priv fn` is not): make it `pub` when another file needs it.
 - The menu bar, toolbar and right-click menus are one table in `menus.blood` (`shortcuts` reads its keys from it too);
   `mac_ui.m` draws them and queues what was clicked. Add an item there, not in Objective-C. ⌘ shortcuts reach the menu first:

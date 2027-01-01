@@ -44,7 +44,7 @@ pub fn Desk.open(mut d: Desk, root: str = "") {
 /// What a second window takes over from this one.
 pub fn App.sibling(a: App, win: u64, root: str) -> App {
     let b = App {
-        win, set: a.set.clone(), scratch: "${dir_name(a.scratch)}blame-$win.tmp", login_path: a.login_path.clone(), home: a.home.clone(), editors: a.editors.clone()
+        win, set: a.set.clone(), scratch: "${dir_name(a.scratch)}blame-$win.tmp", login_path: a.login_path.clone(), term_early: a.term_early, home: a.home.clone(), editors: a.editors.clone()
         term_face: a.term_face, pick_here: a.pick_here, light: a.light, now: a.now
     }
     if root.is_empty() { b.start(a.root) } else { b.set.root = root.clone(); b.start(root); b.note_folder() }

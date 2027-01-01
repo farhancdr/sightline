@@ -56,6 +56,7 @@ priv fn run_window(o: Options, root: str, began: u64, set: Settings, home: str, 
         // Checks and screenshots leave the saved preferences alone.
         let testing = !o.shot.is_empty() || o.ready
         let desk = Desk { wins: [Win { app: first_app(o, root, set, home) }] }
+        desk.wins[0].app.term_early = !testing
         if !testing { desk.wins[0].app.send(.LoginPath { program: program.clone() }) }
         flush_all(mut desk, jobs)
         let r = ui.app.Runner.open<u64, WinMsg>()

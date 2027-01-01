@@ -3,11 +3,21 @@ namespace sightline
 
 pub const TERM_BAR: f32 = 26.0
 
+/// How long one turn waits for the answer to a key, so that the frame it draws already shows it.
+priv const ECHO_MS: i32 = 12
+/// How long one turn reads output: the shown terminal, and each hidden one. More waits for the next turn.
+priv const READ_NS: u64 = 8_000_000
+priv const READ_HIDDEN_NS: u64 = 2_000_000
+/// A repo must stay open this long before its shell starts early: stepping through the list starts none.
+priv const EARLY_NS: u64 = 400_000_000
+
 /// What is drawn of a terminal. Its process lives in the main loop (`Live`).
 pub struct Pane {
     pub path: str
     pub state: ui.terminal.PaneState
     pub ended: bool = false
+    /// Started early and not shown yet.
+    pub early: bool = false
     pub w: f32 = 0.0
     pub h: f32 = 0.0
     pub light: bool = false
@@ -120,6 +130,7 @@ pub fn App.term_cmd(mut a: App, move c: TermCmd) {
 /// Answers whether anything on screen changed.
 pub fn run_terminals(mut a: App, mut live: Vec<Live>, program: str) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
     let changed = false
+    let asked = false
     let now = std.sys.Clock.now()
     let light = a.set.term_colors == "light" || (a.set.term_colors == "app" && a.light)
     for i in 0..a.panes.len() {
@@ -132,23 +143,11 @@ pub fn run_terminals(mut a: App, mut live: Vec<Live>, program: str) -> bool need
         let (w, h) = (a.detail_w(), a.term_h() - TERM_BAR)
         if a.term_restart { a.term_restart = false; end_shell(mut a, mut live, a.repo_path()) }
         if a.pane_ix() is .None {
-            let size = a.cell.grid_for(w, h)
-            let state = ui.terminal.PaneState.new(size.rows, size.cols, .Dark)
-            state.set_custom_theme(term_theme(!light), if light { .Light } else { .Dark })
-            state.set_metrics(a.cell, 12.0)
-            state.mono_face = a.term_face
-            state.bold_face = a.term_face
-            state.italic_face = a.term_face
-            state.bold_italic_face = a.term_face
-            let pane = Pane { path: a.repo_path(), state, w, h, light }
-            match try ui.terminal.LocalSession.spawn(program, ["-l"], a.repo_path(), size) {
-                .Ok(shell) => live.push(Live { win: a.win, path: a.repo_path(), shell })
-                .Err(e) => { pane.ended = true; a.error = "Could not start $program: $e" }
-            }
-            a.panes.push(move pane)
+            start_shell(mut a, mut live, program, w, h, light, false)
             changed = true
         }
         let i = a.pane_ix() ?? 0
+        a.panes[i].early = false
         if a.panes[i].w != w || a.panes[i].h != h { a.panes[i].w = w; a.panes[i].h = h; let _ = try a.term_in.insert(0, .Resize { width_pt: w, height_pt: h }) }
         let acts: Vec<ui.terminal.PaneAction> = []
         for input in std.mem.replace(mut a.term_in, []) {
@@ -159,41 +158,89 @@ pub fn run_terminals(mut a: App, mut live: Vec<Live>, program: str) -> bool need
             }
             a.panes[i].state.handle_input(input, now, mut acts)
         }
+        asked = acts.find_index({ x => x is .SendBytes(_) }) is .Some(_)
         carry_out(mut a, mut live, i, move acts)
     } else { a.term_in.clear() }
+    let early = start_early(mut a, mut live, program, now, light)
     let into = std.bytes.Bytes.with_capacity(65536)
-    let next: u64 = 0
+    let next: u64 = early
+    let gone: Vec<str> = []
     for i in 0..a.panes.len() {
         let acts: Vec<ui.terminal.PaneAction> = []
         let .Some(k) = live_ix(live, a.win, a.panes[i].path) else { continue }
         let over = false
-        // A few reads a turn: a flood of output never freezes the window.
-        for _ in 0..8u64 {
-            into.clear()
+        let shown = a.set.terminal && a.panes[i].path == a.repo_path()
+        // Output comes in many small pieces: read on while more follows, but never so long that the window freezes.
+        let until = std.sys.Clock.now() + (if shown { READ_NS } else { READ_HIDDEN_NS })
+        let patience: i32 = if shown && asked { ECHO_MS } else { 0 }
+        into.clear()
+        loop {
             match try live[k].shell.poll_read(mut into) {
-                .Ok(.Ready(_)) => { a.panes[i].state.feed_deferred(into, now, mut acts); changed = true }
+                // The echo of a key is drawn at once.
+                .Ok(.Ready(n)) => patience = if asked && n < 64 { 0 } else { 1 }
                 .Ok(.Eof) | .Err(_) => { over = true; break }
-                _ => break
+                _ => { if patience == 0 || !live[k].shell.wait_readable(patience) { break } }
             }
+            if std.sys.Clock.now() >= until { break }
         }
+        if into.len() > 0 { a.panes[i].state.feed_deferred(into, now, mut acts); changed = true }
         let _ = try live[k].shell.flush_tx()
         a.panes[i].state.tick(now, mut acts)
         carry_out(mut a, mut live, i, move acts)
         if over {
             match move (try live.remove(k)) { .Ok(gone) => close_shell(move gone), .Err(_) => () }
+            if a.panes[i].early { gone.push(a.panes[i].path.clone()); continue }
             a.panes[i].ended = true
             let done: Vec<ui.terminal.PaneAction> = []
             a.panes[i].state.feed("\r\n[Shell ended. Press Return to start a new one]\r\n", now, mut done)
             changed = true
         }
-        if a.set.terminal && a.panes[i].path == a.repo_path() {
+        if shown {
             a.panes[i].state.mark_presented()
             next = a.panes[i].state.next_tick_deadline_ns(now) ?? 0
         }
     }
+    // A shell that ended before anyone saw it: showing the terminal starts a new one.
+    for path in gone { if a.panes.find_index({ p => p.path == path }) is .Some(i) { let _ = try a.panes.remove(i) } }
     a.term_next = next
     a.term_fds = [l.shell.wait_handle().as_raw_fd() ?? -1 for l in live if l.win == a.win]
     changed
+}
+
+priv fn start_shell(mut a: App, mut live: Vec<Live>, program: str, w: f32, h: f32, light: bool, early: bool) needs { pty.PtySys, std.os.Libc } {
+    let size = a.cell.grid_for(w, h)
+    let state = ui.terminal.PaneState.new(size.rows, size.cols, .Dark)
+    state.set_custom_theme(term_theme(!light), if light { .Light } else { .Dark })
+    state.set_metrics(a.cell, 12.0)
+    state.mono_face = a.term_face
+    state.bold_face = a.term_face
+    state.italic_face = a.term_face
+    state.bold_italic_face = a.term_face
+    let pane = Pane { path: a.repo_path(), state, w, h, light, early }
+    match try ui.terminal.LocalSession.spawn(program, ["-l"], a.repo_path(), size) {
+        .Ok(shell) => live.push(Live { win: a.win, path: a.repo_path(), shell })
+        // Showing the terminal tries again, and says so.
+        .Err(e) => { if early { return }; pane.ended = true; a.error = "Could not start $program: $e" }
+    }
+    a.panes.push(move pane)
+}
+
+/// Starts the open repo's shell while its terminal is hidden, so that it is ready when shown. There is at most one
+/// such shell: moving on to another repo ends it. Answers when to look again, 0 for not at all.
+priv fn start_early(mut a: App, mut live: Vec<Live>, program: str, now: u64, light: bool) -> u64 needs { pty.PtySys, std.os.Libc } {
+    let path = a.repo_path()
+    while a.panes.find_index({ p => p.early && p.path != path }) is .Some(i) {
+        if live_ix(live, a.win, a.panes[i].path) is .Some(k) { match move (try live.remove(k)) { .Ok(gone) => close_shell(move gone), .Err(_) => () } }
+        let _ = try a.panes.remove(i)
+    }
+    if !a.term_early || a.set.terminal || a.repo.is_none() || a.win_h <= 0.0 { a.early_path = ""; return 0 }
+    if a.early_path != path { a.early_path = path.clone(); a.early_at = now + EARLY_NS }
+    if a.early_at == 0 || a.pane_ix().is_some() { return 0 }
+    if now < a.early_at { return a.early_at }
+    // Once for each time the repo is opened, also when that fails.
+    a.early_at = 0
+    start_shell(mut a, mut live, program, a.detail_w(), a.term_full_h() - TERM_BAR, light, true)
+    0
 }
 
 priv fn live_ix(live: Vec<Live>, win: u64, path: str) -> Option<u64> {

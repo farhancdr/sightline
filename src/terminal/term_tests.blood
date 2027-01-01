@@ -99,3 +99,60 @@ test "watcher: real changes arrive, and closing stops it" {
         answers.release()
     }
 }
+
+priv fn turns(mut a: App, mut live: Vec<Live>, n: u64) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    for _ in 0..n { let _ = run_terminals(mut a, mut live, "/bin/sh"); std.sys.Clock.sleep(std.time.millis(10)) }
+}
+
+test "terminal: a hidden terminal's shell is ready before it is shown, and there is only one of them" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let dir = std.sys.Fs.resolve(t.path())?
+        std.sys.Fs.create_dir("$dir/two")?
+        let a = with_repo(dir)
+        a.repos.push(Repo { path: "$dir/two", rel: "two" })
+        a.set.terminal = false
+        a.term_early = true
+        let live: Vec<Live> = []
+        turns(mut a, mut live, 5)
+        assert live.is_empty() && a.term_next > 0
+        turns(mut a, mut live, 60)
+        assert live.len() == 1 && a.panes[0].early
+        // Another repo: the unused one ends, and a new one starts there.
+        a.repo = .Some(1)
+        turns(mut a, mut live, 60)
+        assert live.len() == 1 && a.panes.len() == 1 && a.panes[0].path == "$dir/two"
+        // Shown, it is a terminal like any other: it stays, at the size it had.
+        let size = a.panes[0].h
+        a.set.terminal = true
+        turns(mut a, mut live, 1)
+        assert live.len() == 1 && !a.panes[0].early && a.panes[0].h == size
+        a.set.terminal = false
+        a.repo = .Some(0)
+        turns(mut a, mut live, 60)
+        assert live.len() == 2 && a.panes.len() == 2
+        end_all_shells(move live)
+    }
+}
+
+test "terminal: the turn that sends a key already reads the answer" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys } {
+        let t = std.r#test.TempDir.with_prefix("sightline")?
+        defer { let _ = try t.close() }
+        let a = with_repo(std.sys.Fs.resolve(t.path())?)
+        let live: Vec<Live> = []
+        // `cat` with the terminal's own echo answers at once.
+        a.update(.Term(.In(.Commit { text: "echo rea''dy; cat\r", composed: false })))
+        assert until(mut a, mut live, "ready")
+        let hits: u64 = 0
+        for i in 0..10u64 {
+            a.update(.Term(.In(.Commit { text: "<$i>", composed: false })))
+            let _ = run_terminals(mut a, mut live, "/bin/sh")
+            if screen(a).contains("<$i>") { hits += 1 }
+        }
+        // A busy computer may miss one.
+        assert hits >= 8
+        end_all_shells(move live)
+    }
+}

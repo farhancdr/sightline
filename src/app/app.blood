@@ -160,6 +160,10 @@ pub struct App {
     pub term_face: u8 = 4
     pub term_fds: Vec<i32> = []
     pub term_next: u64 = 0
+    /// Whether to start the open repo's shell before its terminal is shown, for which repo, and when.
+    pub term_early: bool = false
+    pub early_path: str = ""
+    pub early_at: u64 = 0
     pub term_wheel: f32 = 0.0
     pub term_paste: bool = false
     pub term_restart: bool = false
