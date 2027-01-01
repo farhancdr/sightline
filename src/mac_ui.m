@@ -5,6 +5,9 @@
 // Everything here runs on the main thread.
 #import <Accelerate/Accelerate.h>
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CADisplayLink.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <objc/runtime.h>
 #include <unistd.h>
 #include <sys/mman.h>
 
@@ -255,6 +258,41 @@ void sightline_ui_beep(void) { NSBeep(); }
 int32_t sightline_ui_dark(void) {
     @autoreleasepool { return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"]; }
 }
+
+// MARK: Measuring (`--glide`, see swift/bench/load.sh)
+
+static _Atomic int sl_shown;
+static int sl_ticks;
+
+@interface SLTicker : NSObject
+@end
+@implementation SLTicker
+- (void)tick:(CADisplayLink *)link { sl_ticks++; sl_poke(); }
+@end
+
+/// Screen refreshes since the last call; the first call starts counting them, and the frames that reach the screen.
+int32_t sightline_ui_ticks(void) {
+    static CADisplayLink *link;
+    if (!link) {
+        Method m = class_getInstanceMethod(CAMetalLayer.class, @selector(nextDrawable));
+        id (*next)(id, SEL) = (id (*)(id, SEL))method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^id(CAMetalLayer *layer) {
+            id<CAMetalDrawable> d = next(layer, @selector(nextDrawable));
+            [d addPresentedHandler:^(id<MTLDrawable> done) { if (done.presentedTime > 0) sl_shown++; }];
+            return d;
+        }));
+        NSWindow *w = nil;
+        for (NSWindow *each in NSApp.windows) if (each.visible && each.frame.size.width > 400) { w = each; break; }
+        if (!w) return 0;
+        link = [w.contentView displayLinkWithTarget:[SLTicker new] selector:@selector(tick:)];
+        [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    int32_t n = sl_ticks;
+    sl_ticks = 0;
+    return n;
+}
+
+int32_t sightline_ui_shown(void) { return sl_shown; }
 
 // MARK: Pictures and diagrams for the Markdown preview
 

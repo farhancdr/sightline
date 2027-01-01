@@ -176,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGPIPE, SIG_IGN)
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        MainActor.assumeIsolated { AppStore.shared.applyTheme() }
+        MainActor.assumeIsolated { AppStore.shared.applyTheme(); Glide.shared.startIfAsked() }
         // Terminal colors are static, so re-apply when the effective appearance flips (System theme).
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { _, _ in
             DispatchQueue.main.async { TerminalManager.shared.applyAppearance() }

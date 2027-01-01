@@ -1,9 +1,10 @@
-"""Writes a made-up workspace into argv[1]: 60 git repos, one of them with 20,000 files and 1,500 changes, and one
-with a long architecture document that holds 24 Mermaid diagrams. The same every time."""
+"""Writes a made-up workspace into argv[1]: 61 git repos: one with 20,000 files and 1,500 changes, one with a
+long architecture document that holds 24 Mermaid diagrams, and one with a 12,000-line file changed every 10 lines. The same every time."""
 import os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 root = sys.argv[1]; r = random.Random(11)
 if os.path.exists(f"{root}/.done"): sys.exit()
+if os.path.isdir(root) and os.listdir(root): sys.exit(f"{root} is not empty: delete it first")
 env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
 def git(d, *a): subprocess.run(["git", "-C", d, "-c", "user.name=Mira Olsen", "-c", "user.email=mira@example.com", *a], check=True, env=env, stdout=subprocess.DEVNULL)
 words = "user order payment service config client index route token cache retry batch event model store query".split()
@@ -44,5 +45,8 @@ def commit(plan):
         if i % 5 == 4: open(f"{d}/{n}.new.ts", "w").write(extra)
         else: open(f"{d}/{n}", "a").write(extra)
     if edits: git(d, "add", edits[0][0])
+os.makedirs(f"{root}/generated"); lines = code(12_000).split("\n"); put(f"{root}/generated/client.ts", "\n".join(lines))
 with ThreadPoolExecutor(6) as pool: list(pool.map(commit, plans))
+commit((f"{root}/generated", []))
+put(f"{root}/generated/client.ts", "\n".join(l + " // v2" if i % 10 == 0 else l for i, l in enumerate(lines)))
 open(f"{root}/.done", "w").close()

@@ -58,6 +58,8 @@ Resources/           Info.plist (version floor), icons, DMG background, Vendor/m
   keeps a converted copy (100 MB a page); `vImage` doesn't. `forget` hands buffer pages back before they are freed.
 - `Fs.write` creates new files owner-only (0600); use `make_file`.
 - `--shot out.png` plus `--repo --select --open --panel --theme --term --hover row:0 --picker files|branches|picture --scroll …` puts the window in a given state for a picture.
+  Without `--shot`, `--repo`/`--open` work in the normal window; `--glide` scrolls it by itself for `swift/bench/load.sh`. A pass through
+  the window loop is not a drawn frame: count frames with `MacUi.shown`.
 - Git is always the `git` CLI. Pull is `--ff-only` and push never forces; surface git's error.
 - Tests must not touch user state: temp git repos only.
 - The app keeps the bundle id `io.github.farhancdr.sightline.blood` and its own settings, so it can sit next to the SwiftUI one.

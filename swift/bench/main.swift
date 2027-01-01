@@ -85,4 +85,8 @@ await time("git status of all 48 repos") {
         return n
     }
 }
+let big = RepoScanner.scan(root: dir + "/big"); var look = WorkspaceSearchOptions(); look.allRepos = true
+for (name, q) in [("common word", "getOrder"), ("rare name", "storeRetry59"), ("no match", "zzqqzz")] {
+    await time("search in files, \(big.count) repos, \(name)") { await WorkspaceSearch.search(q, options: look, repos: big, root: dir + "/big").matchCount }
+}
 var u = rusage(); getrusage(RUSAGE_SELF, &u); print("peak memory MB\t\(u.ru_maxrss / 1_048_576)")

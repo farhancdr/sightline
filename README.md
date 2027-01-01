@@ -101,10 +101,11 @@ early pre-alpha; Sightline 1.0.0 is planned for when Blood reaches 1.0.0.
 
 ### How fast it is
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.svg"><img alt="Time to load, Blood against SwiftUI: big project 0.64 s against 1.51 s, real workspace 0.53 against 1.27, document with 24 Mermaid diagrams 2.77 against 2.56, with 2 diagrams 1.10 against 1.83" src="docs/images/benchmark-light.svg"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.svg"><img alt="Time to load, Blood against SwiftUI: big project 0.64 s against 1.51 s, real workspace 0.53 against 1.27, document with 24 Mermaid diagrams 2.77 against 2.56, with 2 diagrams 1.10 against 1.83. Scrolling a diff: 120 frames a second in both, CPU 45% against 63%, GPU 36% against 29%" src="docs/images/benchmark-light.svg"></picture>
 
-Sightline's first version was in SwiftUI, so the same app exists twice. With many Mermaid diagrams the two are about equal:
-Mermaid itself does most of the work there. [All the numbers and how they were measured](swift/BENCHMARK.md).
+Sightline's first version was in SwiftUI, so the same app exists twice. Blood loads projects faster and uses less CPU while
+scrolling, but more GPU. With many Mermaid diagrams, and when searching in files, the two are about equal: Mermaid and
+`git grep` do most of the work there. [All the numbers and how they were measured](swift/BENCHMARK.md).
 
 ## Install
 

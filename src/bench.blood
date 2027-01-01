@@ -93,6 +93,14 @@ fn run_bench() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Std
         for c in counts { n += c }
         n
     }
+    let big = scan_repos("${dir}/big")
+    let ids: Vec<u64> = [i for i in 0..big.len()]
+    let paths: Vec<str> = [r.path.clone() for r in big]
+    for q in [("common word", "getOrder"), ("rare name", "storeRetry59"), ("no match", "zzqqzz")] {
+        time_op("search in files, ${big.len()} repos, ${q.0}") { =>
+            match search_all(0, SearchSpec { text: q.1.clone(), exclude: "node_modules, dist" }, ids.clone(), paths.clone()) { .Found { total, .. } => total, _ => 0 }
+        }
+    }
     0
 }
 

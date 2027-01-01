@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="$HOME/.blood/bin:$PATH" DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 work="${1:-$(mktemp -d)}"; bin=swift/build/bench; mkdir -p "$bin"
-python3 swift/bench/inputs.py "$work/in" "$PWD"
+python3 swift/bench/inputs.py "$work/in" "$PWD" & python3 swift/bench/load_inputs.py "$work/in/big" & wait
 (cd src && blood build --release sightline.bench.main -o ../$bin/blood) & building=$!
 xcrun swiftc -O -wmo -swift-version 5 -target arm64-apple-macos14 -o $bin/swift swift/bench/main.swift \
-  swift/Sources/Sightline/Git/*.swift swift/Sources/Sightline/Store/{RepoScanner,FileIndex}.swift \
+  swift/Sources/Sightline/Git/*.swift swift/Sources/Sightline/Store/{RepoScanner,FileIndex,WorkspaceSearch}.swift \
   swift/Sources/Sightline/Support/Palette.swift swift/Sources/Sightline/Editor/{Language,SyntaxHighlighter}.swift
 wait $building
 $bin/swift dump "$work/in" "$work/swift.txt" & dumping=$!

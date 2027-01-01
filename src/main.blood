@@ -26,6 +26,8 @@ priv struct Options {
     scroll: str = ""
     term: str = ""
     preview: bool = false
+    /// For `swift/bench/load.sh`: scrolls the open diff or file for 5 seconds, one step a frame, and says how that went.
+    glide: bool = false
 }
 
 priv fn options() -> Options needs { std.sys.Env } {
@@ -48,6 +50,7 @@ priv fn options() -> Options needs { std.sys.Env } {
             "--picker" => { o.picker = value; i += 1 }
             "--term" => { o.term = value; i += 1 }
             "--preview" => o.preview = true
+            "--glide" => o.glide = true
             "--history" => o.history = true
             "--inline" => o.inline = true
             "--ready" => o.ready = true
@@ -122,6 +125,9 @@ pub extern service MacUi {
     fn diagram(source: [u8], dark: i32) -> i32 = "sightline_ui_diagram"
     /// A diagram that is done: its ticket, negative when it can't be drawn, 0 for none.
     fn diagram_done() -> i32 = "sightline_ui_diagram_done"
+    /// Screen refreshes since the last call, and frames shown so far; only for `--glide`.
+    fn ticks() -> i32 = "sightline_ui_ticks"
+    fn shown() -> i32 = "sightline_ui_shown"
     /// Gives the pages of a buffer back to macOS: its contents are gone after this.
     fn forget(mut bytes: [u8]) = "sightline_ui_forget"
 }
@@ -203,6 +209,7 @@ priv fn run_window(o: Options, root: str, began: u64, set: Settings, home: str, 
         flush(mut a, jobs)
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         let staged = false
+        let glide = Glide {}
         let settled: u64 = 0
         let watched = ""
         let measured = false
@@ -314,6 +321,7 @@ priv fn run_window(o: Options, root: str, began: u64, set: Settings, home: str, 
                     flush(mut a, jobs)
                     r.wake_now()
                 }
+                if o.glide && staged && MacUi.ticks() > 0 && glide.step(mut a) { r.wake_now() }
                 continue
             }
             if !a.scanning && !staged {
@@ -366,6 +374,27 @@ priv fn watch_all(roots: std.sync.Channel<str>, answers: std.sync.Channel<Done>,
 }
 
 /// Puts the window in the state the command line asks for.
+/// Three seconds to load, then 5 seconds of scrolling 40 points a frame. Called once per refresh of the screen.
+priv struct Glide { from: u64 = 0, times: Vec<u64> = [], shown: i32 = 0, done: bool = false }
+
+/// False once it is over.
+priv fn Glide.step(mut g: Glide, mut a: App) -> bool needs { std.sys.Clock, std.sys.Stdio, MacUi } {
+    if g.done { return false }
+    let now = std.sys.Clock.now()
+    if g.from == 0 { g.from = now + 3_000_000_000 }
+    if now < g.from { return true }
+    let at: f32 = 0.0
+    if a.active_ix() is .Some(i) && a.panel == .Files { a.edits[i].scroll_y += 40.0; at = a.edits[i].scroll_y } else { a.update(.ScrollDiff { dx: 0.0, dy: 40.0, view: a.diff_view, left: false }); at = a.scroll_y }
+    if g.times.is_empty() { g.shown = MacUi.shown(); let _ = try std.sys.Stdio.write_out("glide begin\n") }
+    g.times.push(now)
+    if now - g.from < 5_000_000_000 { return true }
+    g.done = true
+    let text = "glide end ${at.to_u64()} ${MacUi.shown() - g.shown}"
+    for i in 1..g.times.len() { text.push(" ${(g.times[i] - g.times[i - 1]) / 1000}") }
+    let _ = try std.sys.Stdio.write_out("$text\n")
+    false
+}
+
 priv fn stage_view(mut a: App, o: Options) {
     let pick: Option<u64> = .None
     for i in 0..a.repos.len() { if pick is .None && (a.repos[i].rel.is_empty() || a.repos.len() == 1) { pick = .Some(i) } }
